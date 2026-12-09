@@ -28,7 +28,7 @@ fn process(program_id: &Pubkey, _accounts: &[AccountInfo], data: &[u8]) -> Progr
         return Err(ProgramError::IncorrectProgramId);
     }
     let i = data.first().copied().unwrap_or(0) as usize * (TABLE_LEN / 256 + 1) % TABLE_LEN;
-    msg!("0tx draft PR preview v1");
+    msg!("0tx draft PR preview v2 (upgraded in place)");
     msg!("draft ok len={} byte={}", TABLE_LEN, TABLE[i]);
     Ok(())
 }
