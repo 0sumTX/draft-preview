@@ -189,9 +189,16 @@ export async function closeLease({
     async () => {
       try {
         const res = await fetchJson(url, { method: "DELETE", headers: authHeader(valid) }, fetchImpl);
+        const rec = res.recovered_sol;
+        const recoveredSol =
+          typeof rec === "number"
+            ? String(rec)
+            : typeof rec === "string" && rec.trim() !== ""
+              ? rec.trim()
+              : null;
         return {
           status: res.status === "closed" ? "closed" : "closing",
-          recoveredSol: typeof res.recovered_sol === "number" ? res.recovered_sol : null,
+          recoveredSol,
         };
       } catch (err) {
         if (err instanceof HttpError && err.code === "deploy_in_progress") return undefined;

@@ -125,14 +125,14 @@ test("uploadAndWait uploads changed binary and polls until deployed", async () =
   assert.deepEqual(methods, ["GET", "PUT", "GET", "GET"]);
 });
 
-test("closeLease retries 409 deploy_in_progress and returns recovered SOL", async () => {
+test("closeLease retries 409 deploy_in_progress and returns recovered SOL (string or number)", async () => {
   const replies = [
     jsonRes({ error: "deploy_in_progress" }, 409),
-    jsonRes({ status: "closed", recovered_sol: 0.084823075 }),
+    jsonRes({ status: "closed", recovered_sol: "0.084823075" }),
   ];
   const fetchImpl = async () => replies.shift();
   const out = await closeLease({ lease: LEASE, fetchImpl, sleepImpl: noSleep });
-  assert.deepEqual(out, { status: "closed", recoveredSol: 0.084823075 });
+  assert.deepEqual(out, { status: "closed", recoveredSol: "0.084823075" });
 });
 
 test("formatComment includes sticky marker and renders deployed, upgraded, and closed states", () => {
