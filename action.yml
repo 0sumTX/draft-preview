@@ -1,0 +1,186 @@
+name: "0tx draft · Solana Devnet PR Preview"
+description: "Deploy and upgrade a Solana program to devnet with 0 SOL via 0tx.io/draft, post a sticky PR comment, and reclaim rent on PR close."
+branding:
+  icon: "upload-cloud"
+  color: "green"
+
+inputs:
+  so-path:
+    description: "Path to the compiled sBPF v3 .so binary (relative to working-directory or absolute). Required on deploy."
+    required: false
+    default: ""
+  build-cmd:
+    description: "Optional shell command to compile the program after reserving the program ID (exported as DRAFT_PROGRAM_ID)."
+    required: false
+    default: ""
+  working-directory:
+    description: "Working directory for build-cmd and relative so-path."
+    required: false
+    default: "."
+  max-bytes:
+    description: "Optional upper bound in bytes for the reserved devnet program slot."
+    required: false
+    default: ""
+  pad-to-max-bytes:
+    description: "Pad uploaded .so with trailing zeros up to max-bytes so small upgrades avoid devnet data extension."
+    required: false
+    default: "false"
+  lease-key:
+    description: "Optional 16+ char secret (e.g. secrets.DRAFT_PREVIEW_KEY) to persist encrypted lease state across PR commits for in-place upgrades and early close."
+    required: false
+    default: ""
+  mode:
+    description: "Action mode: 'auto' (close on PR closed event, else deploy), 'deploy', or 'close'."
+    required: false
+    default: "auto"
+  comment:
+    description: "Post or update a sticky PR comment with Explorer links and deploy status (requires pull-requests: write)."
+    required: false
+    default: "true"
+  github-token:
+    description: "GitHub token for PR comments and encrypted lease artifact restore."
+    required: false
+    default: "${{ github.token }}"
+  api-url:
+    description: "0tx API base URL."
+    required: false
+    default: "https://0tx.io"
+
+outputs:
+  lease-id:
+    description: "0tx draft lease id (drf_...)."
+    value: ${{ steps.deploy.outputs.lease-id || steps.close.outputs.lease-id || steps.prepare.outputs.lease-id }}
+  program-id:
+    description: "Deployed Solana devnet program ID."
+    value: ${{ steps.deploy.outputs.program-id || steps.close.outputs.program-id || steps.prepare.outputs.program-id }}
+  explorer-url:
+    description: "Solana Explorer URL for the devnet program."
+    value: ${{ steps.deploy.outputs.explorer-url }}
+  deploy-tx-url:
+    description: "Solana Explorer URL for the latest deploy or upgrade transaction."
+    value: ${{ steps.deploy.outputs.deploy-tx-url }}
+  deploy-kind:
+    description: "deploy, upgrade, or unchanged."
+    value: ${{ steps.deploy.outputs.deploy-kind }}
+  binary-sha256:
+    description: "SHA-256 hex digest of the uploaded .so binary."
+    value: ${{ steps.deploy.outputs.binary-sha256 }}
+  expires-at:
+    description: "ISO-8601 lease expiry timestamp."
+    value: ${{ steps.deploy.outputs.expires-at || steps.prepare.outputs.expires-at }}
+  status:
+    description: "Final lease status (deployed, closed, closing, or none)."
+    value: ${{ steps.deploy.outputs.status || steps.close.outputs.status }}
+  recovered-sol:
+    description: "Devnet SOL reclaimed on close (empty if queued)."
+    value: ${{ steps.close.outputs.recovered-sol }}
+
+runs:
+  using: "composite"
+  steps:
+    - name: Resolve preview mode and paths
+      id: ctx
+      shell: bash
+      env:
+        INPUT_MODE: ${{ inputs.mode }}
+        EVENT_ACTION: ${{ github.event.action }}
+        PR_NUM: ${{ github.event.pull_request.number }}
+      run: |
+        mode="$INPUT_MODE"
+        if [[ "$mode" == "auto" ]]; then
+          if [[ "$EVENT_ACTION" == "closed" ]]; then mode="close"; else mode="deploy"; fi
+        fi
+        echo "mode=$mode" >> "$GITHUB_OUTPUT"
+        echo "state-name=0tx-draft-lease-pr-${PR_NUM:-manual}" >> "$GITHUB_OUTPUT"
+        echo "lease-file=$RUNNER_TEMP/0tx-draft-lease.json" >> "$GITHUB_OUTPUT"
+        echo "enc-file=$RUNNER_TEMP/0tx-draft-lease.enc.json" >> "$GITHUB_OUTPUT"
+
+    - name: Restore encrypted lease artifact
+      if: inputs.lease-key != ''
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.github-token }}
+        STATE_NAME: ${{ steps.ctx.outputs.state-name }}
+        ENC_FILE: ${{ steps.ctx.outputs.enc-file }}
+      run: |
+        artifact_id=$(gh api -X GET "repos/$GITHUB_REPOSITORY/actions/artifacts" -f name="$STATE_NAME" --paginate --slurp \
+          | node -e '
+            const fs = require("node:fs");
+            const repoId = Number(process.env.GITHUB_REPOSITORY_ID);
+            const raw = fs.readFileSync(0, "utf8").trim();
+            if (!raw) process.exit(0);
+            const pages = JSON.parse(raw);
+            const hits = pages.flatMap((p) => p.artifacts || [])
+              .filter((a) => !a.expired && a.workflow_run && a.workflow_run.head_repository_id === repoId);
+            hits.sort((a, b) => b.id - a.id);
+            if (hits[0]) process.stdout.write(String(hits[0].id));
+          ')
+        if [[ -n "$artifact_id" ]]; then
+          archive="$RUNNER_TEMP/0tx-draft-lease.zip"
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$artifact_id/zip" > "$archive"
+          unzip -p "$archive" 0tx-draft-lease.enc.json > "$ENC_FILE"
+          rm -f "$archive"
+        fi
+
+    - name: Close preview lease
+      id: close
+      if: steps.ctx.outputs.mode == 'close'
+      shell: bash
+      env:
+        API_URL: ${{ inputs.api-url }}
+        LEASE_FILE: ${{ steps.ctx.outputs.lease-file }}
+        LEASE_ENC_FILE: ${{ steps.ctx.outputs.enc-file }}
+        LEASE_KEY: ${{ inputs.lease-key }}
+        COMMENT: ${{ inputs.comment }}
+        GH_TOKEN: ${{ inputs.github-token }}
+        PR_NUMBER: ${{ github.event.pull_request.number }}
+      run: node "${{ github.action_path }}/index.mjs" close
+
+    - name: Reserve or reuse draft lease
+      id: prepare
+      if: steps.ctx.outputs.mode == 'deploy'
+      shell: bash
+      env:
+        API_URL: ${{ inputs.api-url }}
+        LEASE_FILE: ${{ steps.ctx.outputs.lease-file }}
+        LEASE_ENC_FILE: ${{ steps.ctx.outputs.enc-file }}
+        LEASE_KEY: ${{ inputs.lease-key }}
+        MAX_BYTES: ${{ inputs.max-bytes }}
+      run: node "${{ github.action_path }}/index.mjs" prepare
+
+    - name: Save encrypted lease artifact
+      if: steps.ctx.outputs.mode == 'deploy' && steps.prepare.outputs.created == 'true' && inputs.lease-key != ''
+      uses: actions/upload-artifact@v4
+      with:
+        name: ${{ steps.ctx.outputs.state-name }}
+        path: ${{ steps.ctx.outputs.enc-file }}
+        retention-days: 30
+        if-no-files-found: error
+        overwrite: true
+
+    - name: Build, deploy to devnet, and comment on PR
+      id: deploy
+      if: steps.ctx.outputs.mode == 'deploy'
+      shell: bash
+      env:
+        API_URL: ${{ inputs.api-url }}
+        LEASE_FILE: ${{ steps.ctx.outputs.lease-file }}
+        LEASE_ENC_FILE: ${{ steps.ctx.outputs.enc-file }}
+        LEASE_KEY: ${{ inputs.lease-key }}
+        WORKING_DIRECTORY: ${{ inputs.working-directory }}
+        BUILD_CMD: ${{ inputs.build-cmd }}
+        SO_PATH: ${{ inputs.so-path }}
+        MAX_BYTES: ${{ inputs.max-bytes }}
+        PAD_TO_MAX_BYTES: ${{ inputs.pad-to-max-bytes }}
+        COMMENT: ${{ inputs.comment }}
+        GH_TOKEN: ${{ inputs.github-token }}
+        PR_NUMBER: ${{ github.event.pull_request.number }}
+      run: node "${{ github.action_path }}/index.mjs" deploy
+
+    - name: Scrub temporary lease credentials
+      if: always()
+      shell: bash
+      env:
+        LEASE_FILE: ${{ steps.ctx.outputs.lease-file }}
+        ENC_FILE: ${{ steps.ctx.outputs.enc-file }}
+      run: rm -f "$LEASE_FILE" "$ENC_FILE"

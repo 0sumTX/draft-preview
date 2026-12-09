@@ -1,0 +1,213 @@
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { test } from "node:test";
+import {
+  COMMENT_MARKER,
+  closeLease,
+  decryptLease,
+  encryptLease,
+  formatComment,
+  padBinary,
+  prepareLease,
+  uploadAndWait,
+  upsertPrComment,
+  validateLease,
+} from "./lib.mjs";
+
+const LEASE = {
+  id: "drf_0123456789abcdef",
+  program_id: "5XL4J8eCmWABLzxTuqbcRN8iTsurZh7f4uu4sQ3cJnop",
+  lease_secret: "drfs_" + "a".repeat(48),
+  expires_at: "2035-01-01T00:00:00.000Z",
+};
+
+const jsonRes = (body, status = 200) =>
+  new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
+
+const noSleep = async () => {};
+
+test("validateLease accepts valid lease and rejects malformed fields", () => {
+  assert.deepEqual(validateLease(LEASE), LEASE);
+  assert.throws(() => validateLease({ ...LEASE, id: "bad" }));
+  assert.throws(() => validateLease({ ...LEASE, lease_secret: "drfs_short" }));
+  assert.throws(() => validateLease({ ...LEASE, program_id: "not base58!" }));
+  assert.throws(() => validateLease({ ...LEASE, expires_at: "not-a-date" }));
+});
+
+test("encryptLease / decryptLease round-trips and rejects wrong key or tampered ciphertext", () => {
+  const key = "0123456789abcdef0123456789abcdef";
+  const enc = encryptLease(LEASE, key);
+  assert.ok(!enc.includes(LEASE.lease_secret), "ciphertext must not contain raw secret");
+  assert.deepEqual(decryptLease(enc, key), LEASE);
+
+  assert.throws(() => decryptLease(enc, "wrong-passphrase-1234567890"));
+
+  const tampered = JSON.parse(enc);
+  tampered.ct = Buffer.from("tampered").toString("base64");
+  assert.throws(() => decryptLease(JSON.stringify(tampered), key));
+});
+
+test("prepareLease reuses active non-closed lease without reserving a new one", async () => {
+  const calls = [];
+  const fetchImpl = async (url, init) => {
+    calls.push(`${init.method} ${url}`);
+    return jsonRes({ status: "deployed" });
+  };
+  const out = await prepareLease({ existingLease: LEASE, fetchImpl });
+  assert.equal(out.created, false);
+  assert.equal(out.lease.id, LEASE.id);
+  assert.deepEqual(calls, [`GET https://0tx.io/draft/v1/programs/${LEASE.id}`]);
+});
+
+test("prepareLease reserves fresh lease when missing, expired, or closed", async () => {
+  const nextLease = { ...LEASE, id: "drf_fedcba9876543210" };
+  let postedBody = null;
+  const fetchImpl = async (url, init) => {
+    if (init.method === "GET") return jsonRes({ status: "closed" });
+    postedBody = JSON.parse(init.body);
+    return jsonRes(nextLease, 201);
+  };
+  const out = await prepareLease({ existingLease: LEASE, maxBytes: 32768, fetchImpl });
+  assert.equal(out.created, true);
+  assert.equal(out.lease.id, nextLease.id);
+  assert.deepEqual(postedBody, { max_bytes: 32768 });
+});
+
+test("padBinary pads when requested and rejects oversized binaries", () => {
+  const small = Buffer.from([1, 2, 3, 4]);
+  const unpadded = padBinary(small, { maxBytes: 16, padToMaxBytes: false });
+  assert.equal(unpadded.length, 4);
+
+  const padded = padBinary(small, { maxBytes: 16, padToMaxBytes: true });
+  assert.equal(padded.length, 16);
+  assert.deepEqual(padded.subarray(0, 4), small);
+  assert.equal(padded[15], 0);
+
+  assert.throws(() => padBinary(Buffer.alloc(32), { maxBytes: 16 }));
+});
+
+test("uploadAndWait skips PUT when binary_sha256 already matches deployed state", async () => {
+  const bin = Buffer.from("elf-bytes");
+  const hash = createHash("sha256").update(bin).digest("hex");
+  const methods = [];
+  const fetchImpl = async (_url, init) => {
+    methods.push(init.method);
+    return jsonRes({ status: "deployed", binary_sha256: hash, explorer: "https://explorer.solana.com/address/x?cluster=devnet" });
+  };
+  const out = await uploadAndWait({ lease: LEASE, binary: bin, fetchImpl, sleepImpl: noSleep });
+  assert.equal(out.changed, false);
+  assert.deepEqual(methods, ["GET"]);
+});
+
+test("uploadAndWait uploads changed binary and polls until deployed", async () => {
+  const bin = Buffer.from("new-elf-bytes");
+  const hash = createHash("sha256").update(bin).digest("hex");
+  const replies = [
+    jsonRes({ status: "ready", binary_sha256: null }),
+    jsonRes({ status: "deploying" }, 202),
+    jsonRes({ status: "deploying", binary_sha256: hash }),
+    jsonRes({
+      status: "deployed",
+      binary_sha256: hash,
+      last_deploy_kind: "upgrade",
+      last_deploy_explorer: "https://explorer.solana.com/tx/abc?cluster=devnet",
+      explorer: `https://explorer.solana.com/address/${LEASE.program_id}?cluster=devnet`,
+    }),
+  ];
+  const methods = [];
+  const fetchImpl = async (_url, init) => {
+    methods.push(init.method);
+    return replies.shift();
+  };
+  const out = await uploadAndWait({ lease: LEASE, binary: bin, fetchImpl, sleepImpl: noSleep });
+  assert.equal(out.changed, true);
+  assert.equal(out.status.last_deploy_kind, "upgrade");
+  assert.deepEqual(methods, ["GET", "PUT", "GET", "GET"]);
+});
+
+test("closeLease retries 409 deploy_in_progress and returns recovered SOL", async () => {
+  const replies = [
+    jsonRes({ error: "deploy_in_progress" }, 409),
+    jsonRes({ status: "closed", recovered_sol: 0.084823075 }),
+  ];
+  const fetchImpl = async () => replies.shift();
+  const out = await closeLease({ lease: LEASE, fetchImpl, sleepImpl: noSleep });
+  assert.deepEqual(out, { status: "closed", recoveredSol: 0.084823075 });
+});
+
+test("formatComment includes sticky marker and renders deployed, upgraded, and closed states", () => {
+  const deployed = formatComment({
+    kind: "deployed",
+    changed: true,
+    deployKind: "upgrade",
+    programId: LEASE.program_id,
+    explorer: `https://explorer.solana.com/address/${LEASE.program_id}?cluster=devnet`,
+    deployTxUrl: "https://explorer.solana.com/tx/sig?cluster=devnet",
+    commitSha: "abcdef1234567890",
+    binaryBytes: 32768,
+    binarySha256: "99887766554433221100",
+    leaseId: LEASE.id,
+    expiresAt: LEASE.expires_at,
+    persistent: true,
+  });
+  assert.ok(deployed.startsWith(COMMENT_MARKER));
+  assert.match(deployed, /in-place upgrade/);
+  assert.match(deployed, /`abcdef1`/);
+  assert.match(deployed, /32\.0 KiB/);
+
+  const closed = formatComment({
+    kind: "closed",
+    leaseId: LEASE.id,
+    programId: LEASE.program_id,
+    recoveredSol: 0.084823,
+  });
+  assert.ok(closed.startsWith(COMMENT_MARKER));
+  assert.match(closed, /reclaimed \*\*0\.084823 devnet SOL\*\*/);
+});
+
+test("upsertPrComment creates new comment, updates existing sticky comment, and degrades gracefully on 403", async () => {
+  // 1. Creates new comment when marker absent
+  let lastReq = null;
+  const created = await upsertPrComment({
+    repo: "0sumTX/0tx",
+    prNumber: 7,
+    token: "tok",
+    body: `${COMMENT_MARKER}\nhello`,
+    fetchImpl: async (url, init) => {
+      if (!init.method || init.method === "GET") return jsonRes([{ id: 1, body: "unrelated" }]);
+      lastReq = { url, method: init.method, body: JSON.parse(init.body) };
+      return jsonRes({ id: 99, html_url: "https://github.com/0sumTX/0tx/pull/7#issuecomment-99" }, 201);
+    },
+  });
+  assert.equal(created.ok, true);
+  assert.equal(created.action, "created");
+  assert.equal(lastReq.method, "POST");
+
+  // 2. Updates existing comment when marker found
+  const updated = await upsertPrComment({
+    repo: "0sumTX/0tx",
+    prNumber: 7,
+    token: "tok",
+    body: `${COMMENT_MARKER}\nupdated`,
+    fetchImpl: async (url, init) => {
+      if (!init.method || init.method === "GET") return jsonRes([{ id: 42, body: `${COMMENT_MARKER}\nold` }]);
+      lastReq = { url, method: init.method, body: JSON.parse(init.body) };
+      return jsonRes({ id: 42, html_url: "https://github.com/0sumTX/0tx/pull/7#issuecomment-42" });
+    },
+  });
+  assert.equal(updated.ok, true);
+  assert.equal(updated.action, "updated");
+  assert.equal(lastReq.method, "PATCH");
+  assert.match(lastReq.url, /\/issues\/comments\/42$/);
+
+  // 3. Degrades gracefully on 403 missing permission
+  const denied = await upsertPrComment({
+    repo: "0sumTX/0tx",
+    prNumber: 7,
+    token: "tok",
+    body: `${COMMENT_MARKER}\nhello`,
+    fetchImpl: async () => new Response("Forbidden", { status: 403 }),
+  });
+  assert.equal(denied.ok, false);
+  assert.equal(denied.reason, "missing_permission");
+});
