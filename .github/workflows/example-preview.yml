@@ -1,0 +1,47 @@
+name: example devnet preview
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, closed]
+    paths:
+      - "examples/hello/**"
+      - "action.yml"
+      - "index.mjs"
+      - "lib.mjs"
+      - ".github/workflows/example-preview.yml"
+
+concurrency:
+  group: draft-preview-${{ github.event.pull_request.number }}
+  cancel-in-progress: false
+
+permissions:
+  actions: read
+  contents: read
+  pull-requests: write
+
+jobs:
+  preview:
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Install pinned Solana build tools
+        if: github.event.action != 'closed'
+        run: |
+          curl --fail --silent --show-error --location https://release.anza.xyz/v3.1.14/install -o "$RUNNER_TEMP/agave-install.sh"
+          sh "$RUNNER_TEMP/agave-install.sh"
+          echo "$HOME/.local/share/solana/install/active_release/bin" >> "$GITHUB_PATH"
+
+      - name: Deploy or close devnet preview
+        uses: ./
+        with:
+          working-directory: examples/hello
+          build-cmd: cargo build-sbf --tools-version v1.56 --arch v3 -- --locked
+          so-path: target/deploy/draft_hello.so
+          max-bytes: 32768
+          pad-to-max-bytes: true
+          lease-key: ${{ secrets.DRAFT_PREVIEW_KEY }}

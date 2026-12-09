@@ -1,0 +1,14 @@
+[package]
+name = "draft_hello"
+version = "0.1.0"
+edition = "2021"
+
+# Test program for draft's deploy engine. `--features big` embeds a 300 KB table to test a large deploy.
+[lib]
+crate-type = ["cdylib", "lib"]
+
+[features]
+big = []
+
+[dependencies]
+solana-program = "4.0.0"
