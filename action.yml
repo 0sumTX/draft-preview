@@ -1,5 +1,6 @@
-name: "0tx draft · Solana Devnet PR Preview"
-description: "Deploy and upgrade a Solana program to devnet with 0 SOL via 0tx.io/draft, post a sticky PR comment, and reclaim rent on PR close."
+name: "0tx draft - Solana Devnet PR Preview"
+author: "0tx"
+description: "Deploy and upgrade Solana programs to devnet with 0 SOL via 0tx.io/draft, sticky PR comments, and auto rent reclaim."
 branding:
   icon: "upload-cloud"
   color: "green"
