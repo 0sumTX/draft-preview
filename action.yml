@@ -1,4 +1,4 @@
-name: "0tx draft - Solana Devnet PR Preview"
+name: "Deploy Solana Devnet Preview"
 author: "0tx"
 description: "Deploy and upgrade Solana programs to devnet with 0 SOL via 0tx.io/draft, sticky PR comments, and auto rent reclaim."
 branding:
