@@ -87,6 +87,31 @@ Inject `$DRAFT_PROGRAM_ID` into `declare_id!` and `Anchor.toml` inside `build-cm
 
 `lease-id`, `program-id`, `explorer-url`, `deploy-tx-url`, `deploy-kind`, `binary-sha256`, `expires-at`, `status`, `recovered-sol`.
 
+## One-command CLI (zero dependencies)
+
+Run straight from GitHub with Node >= 20—no npm install, no funded wallet:
+
+```sh
+# Deploy or upgrade in place (saves lease credential to .draft-lease.json)
+npx github:0sumTX/draft-preview deploy target/deploy/my_program.so --build "cargo build-sbf --arch v3"
+
+# Host Anchor/Codama IDL publicly with CORS
+npx github:0sumTX/draft-preview idl target/idl/my_program.json
+
+# Fund one devnet test wallet (0.1 SOL) for this deployed lease (shares drip limits)
+npx github:0sumTX/draft-preview fund-tester <devnet-wallet-address>
+
+# Extend up to 30 days or close early to reclaim rent
+npx github:0sumTX/draft-preview extend
+npx github:0sumTX/draft-preview close
+```
+
+## Install as an Agent Skill
+
+```sh
+npx skills add 0sumTX/draft-preview
+```
+
 ## Live example
 
 See [0sumTX/draft-preview-demo](https://github.com/0sumTX/draft-preview-demo) ([PR #1](https://github.com/0sumTX/draft-preview-demo/pull/1)) for a verified end-to-end run of `0sumTX/draft-preview@v1` deploying, upgrading in place on the same Program ID, and reclaiming `0.084823075` devnet SOL on PR close.

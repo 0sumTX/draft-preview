@@ -1,0 +1,37 @@
+---
+name: draft-preview
+description: Deploy and upgrade Solana programs on devnet with 0 SOL in GitHub Actions or via CLI (0tx.io/draft). Use when setting up Solana devnet PR deploys, uploading Anchor IDLs, or funding a devnet test wallet without holding SOL.
+---
+
+# 0tx draft — 0-SOL Solana Devnet Deploys (GitHub Action + CLI)
+
+Deploy and upgrade Solana sBPF v3 programs on devnet with **0 SOL, no funded CI wallet, no RPC key, and no 0tx account**, backed by [0tx.io/draft](https://0tx.io/draft).
+
+## GitHub Actions (per-PR devnet deploys)
+
+```yaml
+- uses: 0sumTX/draft-preview@v1
+  with:
+    build-cmd: cargo build-sbf --arch v3
+    so-path: target/deploy/my_program.so
+    lease-key: ${{ secrets.DRAFT_PREVIEW_KEY }} # optional: upgrades same ID & reclaims rent on PR close
+```
+
+## One-command CLI (zero npm dependencies, Node >= 20)
+
+```sh
+# Deploy or upgrade in place (saves lease to .draft-lease.json)
+npx github:0sumTX/draft-preview deploy target/deploy/my_program.so --build "cargo build-sbf --arch v3"
+
+# Host Anchor/Codama IDL publicly with CORS
+npx github:0sumTX/draft-preview idl target/idl/my_program.json
+
+# Fund one devnet test wallet (0.1 SOL) for the deployed lease (shares drip anti-Sybil caps)
+npx github:0sumTX/draft-preview fund-tester <devnet-wallet-address>
+
+# Extend lease (up to 30 days) or close early to reclaim rent
+npx github:0sumTX/draft-preview extend
+npx github:0sumTX/draft-preview close
+```
+
+Full HTTP API spec: `https://0tx.io/draft/llms.txt` · `https://0tx.io/draft/openapi.json`.

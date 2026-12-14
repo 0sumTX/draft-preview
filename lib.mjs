@@ -209,6 +209,35 @@ export async function closeLease({
   );
 }
 
+export async function extendLease({ apiUrl = "https://0tx.io", lease, fetchImpl = fetch }) {
+  const valid = validateLease(lease);
+  return fetchJson(`${programsBase(apiUrl)}/${valid.id}/extend`, { method: "POST", headers: authHeader(valid) }, fetchImpl);
+}
+
+export async function uploadIdlFile({ apiUrl = "https://0tx.io", lease, idl, fetchImpl = fetch }) {
+  const valid = validateLease(lease);
+  assert(idl && typeof idl === "object" && !Array.isArray(idl), "IDL must be a JSON object");
+  return fetchJson(
+    `${programsBase(apiUrl)}/${valid.id}/idl`,
+    { method: "PUT", headers: { ...authHeader(valid), "content-type": "application/json" }, body: JSON.stringify(idl) },
+    fetchImpl,
+  );
+}
+
+export async function fundTesterWallet({ apiUrl = "https://0tx.io", lease, address, fetchImpl = fetch }) {
+  const valid = validateLease(lease);
+  assert(typeof address === "string" && BASE58_RE.test(address), "Invalid Solana devnet wallet address");
+  return fetchJson(
+    `${programsBase(apiUrl)}/${valid.id}/fund-tester`,
+    {
+      method: "POST",
+      headers: { ...authHeader(valid), "content-type": "application/json" },
+      body: JSON.stringify({ devnet_address: address }),
+    },
+    fetchImpl,
+  );
+}
+
 const fmtBytes = (n) => (n >= 1024 ? `${(n / 1024).toFixed(1)} KiB (${n.toLocaleString("en-US")} B)` : `${n} B`);
 
 export function formatComment(report) {
@@ -242,6 +271,15 @@ export function formatComment(report) {
   const modeCell = report.persistent
     ? "Persistent PR lease (upgrades in place, reclaims rent on close)"
     : "Ephemeral lease (set `lease-key` for sticky in-place upgrades)";
+  const extraRows = [];
+  if (report.previewUrl) extraRows.push(`| **Preview** | [0tx.io/draft/p/${report.programId.slice(0, 8)}…](${report.previewUrl}) |`);
+  if (report.rentFrontedSol) extraRows.push(`| **Rent Fronted** | **${report.rentFrontedSol} devnet SOL** (0 SOL paid by CI) |`);
+  const ixs = report.programInfo?.instructions;
+  if (Array.isArray(ixs) && ixs.length) {
+    const shown = ixs.slice(0, 5).map((n) => `\`${n}\``).join(", ");
+    const more = ixs.length > 5 ? ` (+${ixs.length - 5})` : "";
+    extraRows.push(`| **Instructions** | ${shown}${more} |`);
+  }
 
   return [
     COMMENT_MARKER,
@@ -251,6 +289,7 @@ export function formatComment(report) {
     "| --- | --- |",
     `| **Status** | ${statusLabel} |`,
     `| **Program ID** | [\`${report.programId}\`](${report.explorer}) |`,
+    ...extraRows,
     `| **Deploy Tx** | ${txCell} |`,
     `| **Commit** | ${shortSha} |`,
     `| **Binary** | ${fmtBytes(report.binaryBytes)} · \`${report.binarySha256.slice(0, 12)}\` |`,
