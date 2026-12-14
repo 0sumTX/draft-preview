@@ -86,3 +86,7 @@ Inject `$DRAFT_PROGRAM_ID` into `declare_id!` and `Anchor.toml` inside `build-cm
 ## Outputs
 
 `lease-id`, `program-id`, `explorer-url`, `deploy-tx-url`, `deploy-kind`, `binary-sha256`, `expires-at`, `status`, `recovered-sol`.
+
+## Live example
+
+See [0sumTX/draft-preview-demo](https://github.com/0sumTX/draft-preview-demo) ([PR #1](https://github.com/0sumTX/draft-preview-demo/pull/1)) for a verified end-to-end run of `0sumTX/draft-preview@v1` deploying, upgrading in place on the same Program ID, and reclaiming `0.084823075` devnet SOL on PR close.
