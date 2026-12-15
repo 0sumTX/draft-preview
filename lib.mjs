@@ -65,13 +65,14 @@ export function decryptLease(raw, passphrase) {
   return validateLease(JSON.parse(plain));
 }
 
-async function fetchJson(url, init, fetchImpl = fetch) {
+async function fetchJson(url, init, fetchImpl = fetch, onResponse) {
   const res = await fetchImpl(url, { ...init, redirect: "error", signal: AbortSignal.timeout(120_000) });
   const body = await res.json().catch(() => null);
   if (!res.ok) {
     throw new HttpError(res.status, body?.error ?? "unknown_error", init?.method ?? "GET", body?.message ?? "");
   }
   assert(body && typeof body === "object", "Expected a JSON response");
+  onResponse?.(res);
   return body;
 }
 
@@ -128,6 +129,7 @@ export async function uploadAndWait({
   apiUrl = "https://0tx.io",
   lease,
   binary,
+  expectedSha256,
   fetchImpl = fetch,
   sleepImpl = sleep,
   timeoutMs = 240_000,
@@ -135,7 +137,13 @@ export async function uploadAndWait({
 }) {
   const valid = validateLease(lease);
   const url = `${programsBase(apiUrl)}/${valid.id}`;
-  const hash = createHash("sha256").update(binary).digest("hex");
+  // Snapshot the final payload (including optional padding) before any await.
+  const payload = Buffer.from(binary);
+  const hash = createHash("sha256").update(payload).digest("hex");
+  if (expectedSha256 !== undefined) {
+    assert(typeof expectedSha256 === "string" && /^[a-fA-F0-9]{64}$/.test(expectedSha256), "Invalid expected build SHA-256");
+    assert.equal(hash, expectedSha256.toLowerCase(), "Upload bytes do not match expected build SHA-256");
+  }
 
   let current = await poll(
     "previous upload",
@@ -147,17 +155,29 @@ export async function uploadAndWait({
   );
 
   if (current.status === "deployed" && current.binary_sha256 === hash) {
-    return { status: current, changed: false, binarySha256: hash, binaryBytes: binary.length };
+    return { status: current, changed: false, binarySha256: hash, binaryBytes: payload.length, uploadVerification: "unchanged-status-only" };
   }
 
+  let uploadVerification = "status-only";
   await fetchJson(
     url,
     {
       method: "PUT",
-      headers: { ...authHeader(valid), "content-type": "application/octet-stream" },
-      body: new Uint8Array(binary),
+      headers: {
+        ...authHeader(valid),
+        "content-type": "application/octet-stream",
+        "x-expected-sha256": hash,
+      },
+      body: new Uint8Array(payload),
     },
     fetchImpl,
+    (response) => {
+      const echo = response.headers.get("x-verified-sha256");
+      // Missing echo means an older service may have ignored the header.
+      if (echo === null) return;
+      assert(response.status === 202 && echo === hash, "Invalid X-Verified-Sha256 upload acknowledgement");
+      uploadVerification = "server-verified";
+    },
   );
 
   current = await poll(
@@ -165,13 +185,19 @@ export async function uploadAndWait({
     async () => {
       const status = await fetchJson(url, { method: "GET" }, fetchImpl);
       if (status.status === "deploying") return undefined;
-      if (status.status === "deployed" && status.binary_sha256 === hash) return status;
+      if (status.status === "deployed") {
+        const actual = typeof status.binary_sha256 === "string" && /^[a-f0-9]{64}$/i.test(status.binary_sha256)
+          ? status.binary_sha256.toLowerCase()
+          : "(missing or malformed)";
+        assert.equal(actual, hash, "Deployed binary SHA-256 mismatch; inspect lease before retrying");
+        return status;
+      }
       throw new Error(`Draft upload ended as ${status.status}: ${status.error ?? "unexpected binary"}`);
     },
     { timeoutMs, intervalMs, sleepImpl },
   );
 
-  return { status: current, changed: true, binarySha256: hash, binaryBytes: binary.length };
+  return { status: current, changed: true, binarySha256: hash, binaryBytes: payload.length, uploadVerification };
 }
 
 export async function closeLease({

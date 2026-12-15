@@ -183,7 +183,8 @@ async function main() {
     padToMaxBytes: envBool("PAD_TO_MAX_BYTES", false),
   });
 
-  const uploaded = await uploadAndWait({ apiUrl, lease, binary });
+  const uploaded = await uploadAndWait({ apiUrl, lease, binary, expectedSha256: envStr("EXPECTED_SHA256") || undefined });
+  console.log(`Upload integrity: ${uploaded.uploadVerification}`);
   const explorer = uploaded.status.explorer ?? `https://explorer.solana.com/address/${lease.program_id}?cluster=devnet`;
   const deployTxUrl = uploaded.status.last_deploy_explorer ?? "";
   const deployKind = uploaded.status.last_deploy_kind ?? "deploy";
@@ -215,6 +216,7 @@ async function main() {
     "deploy-tx-url": deployTxUrl,
     "deploy-kind": uploaded.changed ? deployKind : "unchanged",
     "binary-sha256": uploaded.binarySha256,
+    "upload-verification": uploaded.uploadVerification,
     "expires-at": lease.expires_at,
     status: uploaded.status.status,
   });

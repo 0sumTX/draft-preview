@@ -26,6 +26,10 @@ inputs:
     description: "Pad uploaded .so with trailing zeros up to max-bytes so small upgrades avoid devnet data extension."
     required: false
     default: "false"
+  expected-sha256:
+    description: "Optional expected SHA-256 of the final upload bytes (including padding)."
+    required: false
+    default: ""
   lease-key:
     description: "Optional 16+ char secret (e.g. secrets.DRAFT_PREVIEW_KEY) to persist encrypted lease state across PR commits for in-place upgrades and early close."
     required: false
@@ -66,6 +70,9 @@ outputs:
   binary-sha256:
     description: "SHA-256 hex digest of the uploaded .so binary."
     value: ${{ steps.deploy.outputs.binary-sha256 }}
+  upload-verification:
+    description: "server-verified, status-only, or unchanged-status-only."
+    value: ${{ steps.deploy.outputs.upload-verification }}
   expires-at:
     description: "ISO-8601 lease expiry timestamp."
     value: ${{ steps.deploy.outputs.expires-at || steps.prepare.outputs.expires-at }}
@@ -173,6 +180,7 @@ runs:
         SO_PATH: ${{ inputs.so-path }}
         MAX_BYTES: ${{ inputs.max-bytes }}
         PAD_TO_MAX_BYTES: ${{ inputs.pad-to-max-bytes }}
+        EXPECTED_SHA256: ${{ inputs.expected-sha256 }}
         COMMENT: ${{ inputs.comment }}
         GH_TOKEN: ${{ inputs.github-token }}
         PR_NUMBER: ${{ github.event.pull_request.number }}
