@@ -216,6 +216,7 @@ async function main() {
     "deploy-tx-url": deployTxUrl,
     "deploy-kind": uploaded.changed ? deployKind : "unchanged",
     "binary-sha256": uploaded.binarySha256,
+    "upload-verification": uploaded.uploadVerification,
     "expires-at": lease.expires_at,
     status: uploaded.status.status,
   });

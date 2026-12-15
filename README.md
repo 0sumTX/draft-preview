@@ -77,6 +77,7 @@ Inject `$DRAFT_PROGRAM_ID` into `declare_id!` and `Anchor.toml` inside `build-cm
 | `working-directory` | No | `.` | Working directory for `build-cmd` and relative `so-path`. |
 | `max-bytes` | No | server default | Reserve size upper bound in bytes (smaller values reserve less pool rent). |
 | `pad-to-max-bytes` | No | `false` | Zero-pad `.so` up to `max-bytes` so small upgrades avoid devnet data extension. |
+| `expected-sha256` | No | `""` | Expected digest of the final upload bytes (including padding). |
 | `lease-key` | No | `""` | Optional 16+ char secret (AES-256-GCM) to persist lease state across commits for in-place upgrades and early close. |
 | `mode` | No | `auto` | `auto` (close when PR closes, else deploy), `deploy`, or `close`. |
 | `comment` | No | `true` | Post/update a sticky PR comment (`pull-requests: write`). |
@@ -85,7 +86,7 @@ Inject `$DRAFT_PROGRAM_ID` into `declare_id!` and `Anchor.toml` inside `build-cm
 
 ## Outputs
 
-`lease-id`, `program-id`, `explorer-url`, `deploy-tx-url`, `deploy-kind`, `binary-sha256`, `expires-at`, `status`, `recovered-sol`.
+`lease-id`, `program-id`, `explorer-url`, `deploy-tx-url`, `deploy-kind`, `binary-sha256`, `upload-verification`, `expires-at`, `status`, `recovered-sol`.
 
 ## One-command CLI (zero dependencies)
 
@@ -110,7 +111,7 @@ npx github:0sumTX/draft-preview close
 
 The CLI and Action hash the exact upload bytes (including optional padding) and send `X-Expected-Sha256`. A matching `X-Verified-Sha256` on HTTP 202 is reported as `server-verified`. An absent echo is reported as `status-only` for compatibility with older servers; an unchanged deployment is `unchanged-status-only`. A present but invalid echo, rejected upload, or missing/mismatching final `binary_sha256` fails the operation without automatic upload retry.
 
-For reproducible-build pipelines, the CLI accepts `--expected-sha256 <64 hex characters>`; the Action entry point reads the optional `EXPECTED_SHA256` environment variable. Both compare the supplied digest to the actual final upload payload before the upload/status requests. If padding is enabled, the receipt must cover the padded bytes. Lease reservation can still precede this check.
+For reproducible-build pipelines, the CLI accepts `--expected-sha256 <64 hex characters>`; the Action accepts the optional `expected-sha256` input and exposes an `upload-verification` output. Both compare the supplied digest to the actual final upload payload before the upload/status requests. If padding is enabled, the receipt must cover the padded bytes. Lease reservation can still precede this check.
 
 These checks compare local bytes with service-reported hashes; they do not establish independent on-chain identity, build reproducibility, provenance, or formal correctness. On acknowledgement or status mismatch, inspect the lease before any manual retry.
 
