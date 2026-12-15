@@ -110,7 +110,7 @@ npx github:0sumTX/draft-preview close
 
 Every binary `PUT` carries `X-Expected-Sha256: <hex sha256 of the body>`. A server that implements [the header spec](docs/X-Expected-Sha256.md) hashes the body first, rejects a mismatch with `sha256_mismatch` before any buffer write, and echoes `X-Verified-Sha256`.
 
-0tx.io/draft does not document this header today, so against 0tx the server will normally ignore it. The client never assumes otherwise:
+0tx.io/draft implements and documents this header (see its `llms.txt`; checked live on 2026-12-15: a wrong hash got `422 sha256_mismatch`, a malformed one `400 invalid_expected_sha256`, a correct one the `X-Verified-Sha256` echo). The client still never assumes verification: it counts only an echo, so it stays correct against a server that ignores the header. Outcomes:
 
 | Server behaviour | Result | `hash-verification` output |
 | --- | --- | --- |

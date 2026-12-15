@@ -1,19 +1,17 @@
 # Draft note to @0sumTX (not sent)
 
+The first version of this note proposed an `X-Expected-Sha256` header. 0tx.io/draft already implements it, so that proposal is withdrawn. This is the replacement.
+
 ## Short version (fits one X post)
 
-@0sumTX shipped a Pinocchio program to devnet via 0tx.io/draft with 0 SOL, first try. Your binary_sha256 matched our local ELF hash exactly. Idea: optional X-Expected-Sha256 on the upload PUT, so a mismatch is rejected before buffer writes. Spec: <link>
+@0sumTX shipped a Pinocchio program to devnet via 0tx.io/draft with 0 SOL, first try. Tried X-Expected-Sha256 too: wrong hash gets 422 sha256_mismatch, echo on success, upgrade in place worked. Our draft-preview fork now reports which hash check ran: <link>
 
 ## Longer version (DM or reply)
 
-Hey, we used 0tx.io/draft today to put a small Pinocchio program on devnet with no SOL. It reserved, built, uploaded and deployed in one pass. Preview: https://0tx.io/draft/p/Hy2UTS9mQq6AySLEwqVygAApiSTsgXdo9PnMhCLz3Qkq
+Hey, we used 0tx.io/draft to put a small Pinocchio program on devnet with no SOL, then upgraded it in place. Preview: https://0tx.io/draft/p/Hy2UTS9mQq6AySLEwqVygAApiSTsgXdo9PnMhCLz3Qkq
 
-Our pipeline builds each program twice, compares the ELF hashes and records the hash in a receipt. Your status endpoint already exposes `binary_sha256`, and it matched ours (`fe72e088…2983`). So the after-the-fact check works today.
+We tested the digest lock live: a wrong hash returned 422 `sha256_mismatch` with `expected`, `actual` and `bytes` and queued nothing, a malformed one returned 400 `invalid_expected_sha256`, and a correct one echoed `X-Verified-Sha256` on the 202. `binary_sha256` in status matched our local ELF hash.
 
-One small proposal: an optional `X-Expected-Sha256` header on `PUT /draft/v1/programs/:id`.
+One small thing: our client only counts the echo as verification, so it stays correct against servers that ignore the header. If an `/info` flag advertised support, clients could skip that guess.
 
-- Hash the body before any buffer write. Reject a mismatch with 4xx and consume no upload slot.
-- Echo `X-Verified-Sha256` on the 202, so a client can tell "verified" from "header ignored".
-- Without the header, nothing changes, so it is backwards compatible.
-
-Spec with error codes and test vectors: <link>. Happy to send a client-side check or test against it if useful.
+Fork with the client change and a short spec: <link>. Happy to test anything you want exercised.
