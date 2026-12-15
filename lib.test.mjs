@@ -96,6 +96,7 @@ test("uploadAndWait skips PUT when binary_sha256 already matches deployed state"
   };
   const out = await uploadAndWait({ lease: LEASE, binary: bin, fetchImpl, sleepImpl: noSleep });
   assert.equal(out.changed, false);
+  assert.equal(out.uploadVerification, "unchanged-status-only");
   assert.deepEqual(methods, ["GET"]);
 });
 
@@ -122,6 +123,7 @@ test("uploadAndWait uploads changed binary and polls until deployed", async () =
   const out = await uploadAndWait({ lease: LEASE, binary: bin, fetchImpl, sleepImpl: noSleep });
   assert.equal(out.changed, true);
   assert.equal(out.status.last_deploy_kind, "upgrade");
+  assert.equal(out.uploadVerification, "status-only");
   assert.deepEqual(methods, ["GET", "PUT", "GET", "GET"]);
 });
 
@@ -210,4 +212,99 @@ test("upsertPrComment creates new comment, updates existing sticky comment, and 
   });
   assert.equal(denied.ok, false);
   assert.equal(denied.reason, "missing_permission");
+});
+
+test("uploadAndWait sends the exact padded payload hash and validates the server echo", async () => {
+  const binary = padBinary(Buffer.from("elf"), { maxBytes: 32, padToMaxBytes: true });
+  const hash = createHash("sha256").update(binary).digest("hex");
+  const original = Buffer.from(binary);
+  const methods = [];
+  const out = await uploadAndWait({
+    lease: LEASE, binary, expectedSha256: hash.toUpperCase(), sleepImpl: noSleep,
+    fetchImpl: async (_url, init) => {
+      methods.push(init.method);
+      if (methods.length === 1) {
+        binary.fill(255); // caller mutation must not change the hashed upload
+        return jsonRes({ status: "ready" });
+      }
+      if (init.method === "PUT") {
+        assert.equal(new Headers(init.headers).get("x-expected-sha256"), hash);
+        assert.deepEqual(Buffer.from(init.body), original);
+        return new Response(JSON.stringify({ status: "deploying" }), {
+          status: 202, headers: { "X-Verified-Sha256": hash },
+        });
+      }
+      return jsonRes({ status: "deployed", binary_sha256: hash });
+    },
+  });
+  assert.equal(out.uploadVerification, "server-verified");
+  assert.equal(out.binarySha256, hash);
+  assert.equal(out.binaryBytes, 32);
+  assert.deepEqual(methods, ["GET", "PUT", "GET"]);
+});
+
+test("uploadAndWait rejects malformed or mismatching build receipts before any network call", async () => {
+  for (const expectedSha256 of ["not-a-hash", "0".repeat(64)]) {
+    await assert.rejects(uploadAndWait({
+      lease: LEASE, binary: Buffer.from("elf"), expectedSha256,
+      fetchImpl: async () => assert.fail("unexpected network call"),
+    }), /expected build SHA-256/i);
+  }
+});
+
+test("uploadAndWait rejects invalid verification echoes without retrying", async () => {
+  const binary = Buffer.from("elf");
+  const hash = createHash("sha256").update(binary).digest("hex");
+  for (const [echo, code] of [["0".repeat(64), 202], ["bad", 202], ["", 202], [hash, 200]]) {
+    const methods = [];
+    await assert.rejects(uploadAndWait({
+      lease: LEASE, binary, sleepImpl: noSleep,
+      fetchImpl: async (_url, init) => {
+        methods.push(init.method);
+        if (init.method === "GET") return jsonRes({ status: "ready" });
+        return new Response(JSON.stringify({ status: "deploying" }), {
+          status: code, headers: { "X-Verified-Sha256": echo },
+        });
+      },
+    }), /Invalid X-Verified-Sha256/);
+    assert.deepEqual(methods, ["GET", "PUT"]);
+  }
+});
+
+test("uploadAndWait preserves HTTP mismatch errors and never retries rejected uploads", async () => {
+  for (const code of [400, 422]) {
+    const methods = [];
+    await assert.rejects(uploadAndWait({
+      lease: LEASE, binary: Buffer.from("elf"), sleepImpl: noSleep,
+      fetchImpl: async (_url, init) => {
+        methods.push(init.method);
+        return init.method === "GET"
+          ? jsonRes({ status: "ready" })
+          : jsonRes({ error: "sha256_mismatch" }, code);
+      },
+    }), (err) => err.status === code && err.code === "sha256_mismatch");
+    assert.deepEqual(methods, ["GET", "PUT"]);
+  }
+});
+
+test("uploadAndWait requires a matching final status hash even after a valid echo", async () => {
+  const binary = Buffer.from("elf");
+  const hash = createHash("sha256").update(binary).digest("hex");
+  for (const echo of [true, false]) {
+    for (const actual of [undefined, "bad", "0".repeat(64)]) {
+      const methods = [];
+      await assert.rejects(uploadAndWait({
+        lease: LEASE, binary, sleepImpl: noSleep,
+        fetchImpl: async (_url, init) => {
+          methods.push(init.method);
+          if (methods.length === 1) return jsonRes({ status: "ready" });
+          if (init.method === "PUT") return new Response(JSON.stringify({ status: "deploying" }), {
+            status: 202, headers: echo ? { "X-Verified-Sha256": hash } : {},
+          });
+          return jsonRes({ status: "deployed", binary_sha256: actual });
+        },
+      }), /Deployed binary SHA-256 mismatch/);
+      assert.deepEqual(methods, ["GET", "PUT", "GET"]);
+    }
+  }
 });

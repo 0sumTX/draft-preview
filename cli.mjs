@@ -107,7 +107,8 @@ async function main() {
     const binary = padBinary(readFileSync(soPath), { maxBytes, padToMaxBytes: Boolean(flags.pad) });
 
     console.log(`Uploading ${binary.length} bytes to ${apiUrl}...`);
-    const out = await uploadAndWait({ apiUrl, lease, binary });
+    const out = await uploadAndWait({ apiUrl, lease, binary, expectedSha256: flags["expected-sha256"] });
+    console.log(`Upload integrity: ${out.uploadVerification}`);
     const s = out.status;
     console.log(`\nStatus:       ${out.changed ? `deployed (${s.last_deploy_kind ?? "deploy"})` : "unchanged"}`);
     console.log(`Program ID:   ${lease.program_id}`);

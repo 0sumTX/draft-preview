@@ -183,7 +183,8 @@ async function main() {
     padToMaxBytes: envBool("PAD_TO_MAX_BYTES", false),
   });
 
-  const uploaded = await uploadAndWait({ apiUrl, lease, binary });
+  const uploaded = await uploadAndWait({ apiUrl, lease, binary, expectedSha256: envStr("EXPECTED_SHA256") || undefined });
+  console.log(`Upload integrity: ${uploaded.uploadVerification}`);
   const explorer = uploaded.status.explorer ?? `https://explorer.solana.com/address/${lease.program_id}?cluster=devnet`;
   const deployTxUrl = uploaded.status.last_deploy_explorer ?? "";
   const deployKind = uploaded.status.last_deploy_kind ?? "deploy";
