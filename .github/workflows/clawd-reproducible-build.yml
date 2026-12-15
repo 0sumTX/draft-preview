@@ -1,0 +1,76 @@
+name: CLAWD two-build evidence
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        replica: [a, b]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: Solizardking/actions/install-solana-verify@1d058e6f0c0fe487fefccecde1c3c87ad0375b4c
+        with:
+          version: '0.4.15'
+          cache: 'false'
+      - id: build
+        uses: Solizardking/actions/verified-build@1d058e6f0c0fe487fefccecde1c3c87ad0375b4c
+        with:
+          library-name: draft_hello
+          package: draft_hello
+          working-directory: examples/hello
+          solana-version: '3.1.14'
+          extra-args: --arch v3
+      - name: Record build bytes and metadata
+        env:
+          REPLICA: ${{ matrix.replica }}
+          BINARY: examples/hello/${{ steps.build.outputs.binary-path }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/evidence"
+          cp -- "$BINARY" "$RUNNER_TEMP/evidence/program.so"
+          python3 scripts/compare-builds.py record "$RUNNER_TEMP/evidence"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: build-${{ matrix.replica }}
+          path: ${{ runner.temp }}/evidence/
+          if-no-files-found: error
+  compare:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: build-a
+          path: .clawd-evidence/a
+      - uses: actions/download-artifact@v4
+        with:
+          name: build-b
+          path: .clawd-evidence/b
+      - id: compare
+        run: python3 scripts/compare-builds.py compare .clawd-evidence/a .clawd-evidence/b .clawd-evidence/comparison.json
+      - id: proof
+        uses: ./clawd-verify
+        with:
+          proof-files: formal/PreviewGate.lean
+          artifact-path: .clawd-evidence/a/program.so
+          expected-sha256: ${{ steps.compare.outputs.sha256 }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: clawd-two-build-evidence
+          path: |
+            .clawd-evidence/comparison.json
+            .clawd-evidence/a/metadata.json
+            .clawd-evidence/b/metadata.json
+            .clawd-evidence/a/program.so
+            ${{ steps.proof.outputs.receipt-path }}
+          if-no-files-found: error
