@@ -104,7 +104,7 @@ curl -sS -D - -X PUT "https://<service>/v1/programs/<lease_id>" \
 # mismatch:  422 {"error":"sha256_mismatch","expected":"...","actual":"...","bytes":4360}
 ```
 
-0tx.io/draft does not document this header today. The example shows the proposed behaviour, not theirs.
+0tx.io/draft implements this header and documents it in its `llms.txt` (checked 2026-12-15: 422 `sha256_mismatch` with `expected`, `actual`, `bytes`; 400 `invalid_expected_sha256`; `X-Verified-Sha256` echoed on 202). The example above uses a placeholder host.
 
 ## 9. Relation to RFC 9530
 
