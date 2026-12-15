@@ -106,6 +106,21 @@ npx github:0sumTX/draft-preview extend
 npx github:0sumTX/draft-preview close
 ```
 
+## Upload-time hash check (`X-Expected-Sha256`)
+
+Every binary `PUT` carries `X-Expected-Sha256: <hex sha256 of the body>`. A server that implements [the header spec](docs/X-Expected-Sha256.md) hashes the body first, rejects a mismatch with `sha256_mismatch` before any buffer write, and echoes `X-Verified-Sha256`.
+
+0tx.io/draft does not document this header today, so against 0tx the server will normally ignore it. The client never assumes otherwise:
+
+| Server behaviour | Result | `hash-verification` output |
+| --- | --- | --- |
+| Echoes the matching hash | verified on upload, then re-checked against `binary_sha256` | `upload+status` |
+| No echo (header ignored) | checked after deploy against `binary_sha256` only | `status` |
+| Echoes a different hash | stops before polling | n/a, fails |
+| `sha256_mismatch` | stops, names both hashes | n/a, fails |
+
+The PR comment and CLI output say which of the two checks ran. Neither is a chain check: both rely on the service's own report. Section 5 of the spec describes the check that does not.
+
 ## Install as an Agent Skill
 
 ```sh

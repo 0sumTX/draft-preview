@@ -66,6 +66,9 @@ outputs:
   binary-sha256:
     description: "SHA-256 hex digest of the uploaded .so binary."
     value: ${{ steps.deploy.outputs.binary-sha256 }}
+  hash-verification:
+    description: "Where the binary hash was checked: 'upload+status' (server echoed X-Verified-Sha256) or 'status' (checked after deploy only)."
+    value: ${{ steps.deploy.outputs.hash-verification }}
   expires-at:
     description: "ISO-8601 lease expiry timestamp."
     value: ${{ steps.deploy.outputs.expires-at || steps.prepare.outputs.expires-at }}

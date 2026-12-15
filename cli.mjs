@@ -114,6 +114,7 @@ async function main() {
     console.log(`Preview URL:  ${s.preview_url ?? `${apiUrl}/draft/p/${lease.program_id}`}`);
     console.log(`Explorer:     ${s.explorer ?? `https://explorer.solana.com/address/${lease.program_id}?cluster=devnet`}`);
     if (s.last_deploy_explorer) console.log(`Deploy Tx:    ${s.last_deploy_explorer}`);
+    console.log(`Binary hash:  ${out.binarySha256} (checked ${out.hashVerification === "upload+status" ? "on upload and after deploy" : "after deploy"})`);
     if (s.rent_fronted_sol) console.log(`Rent Fronted: ${s.rent_fronted_sol} devnet SOL (0 SOL paid by you)`);
     console.log(`Expires:      ${lease.expires_at}`);
     console.log(`Lease File:   ${leasePath} (keep out of git)`);

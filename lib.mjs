@@ -65,15 +65,26 @@ export function decryptLease(raw, passphrase) {
   return validateLease(JSON.parse(plain));
 }
 
-async function fetchJson(url, init, fetchImpl = fetch) {
+async function fetchJsonWithHeaders(url, init, fetchImpl = fetch) {
   const res = await fetchImpl(url, { ...init, redirect: "error", signal: AbortSignal.timeout(120_000) });
   const body = await res.json().catch(() => null);
   if (!res.ok) {
-    throw new HttpError(res.status, body?.error ?? "unknown_error", init?.method ?? "GET", body?.message ?? "");
+    const err = new HttpError(res.status, body?.error ?? "unknown_error", init?.method ?? "GET", body?.message ?? "");
+    err.body = body;
+    throw err;
   }
   assert(body && typeof body === "object", "Expected a JSON response");
-  return body;
+  return { body, headers: res.headers };
 }
+
+async function fetchJson(url, init, fetchImpl = fetch) {
+  return (await fetchJsonWithHeaders(url, init, fetchImpl)).body;
+}
+
+/** Request header carrying the SHA-256 (hex) of the upload body. See docs/X-Expected-Sha256.md. */
+export const EXPECTED_SHA256_HEADER = "x-expected-sha256";
+/** Response header a server sets when it checked the body against EXPECTED_SHA256_HEADER. */
+export const VERIFIED_SHA256_HEADER = "x-verified-sha256";
 
 async function poll(label, check, { timeoutMs = 240_000, intervalMs = 3_000, sleepImpl = sleep } = {}) {
   const deadline = Date.now() + timeoutMs;
@@ -147,18 +158,40 @@ export async function uploadAndWait({
   );
 
   if (current.status === "deployed" && current.binary_sha256 === hash) {
-    return { status: current, changed: false, binarySha256: hash, binaryBytes: binary.length };
+    return { status: current, changed: false, binarySha256: hash, binaryBytes: binary.length, hashVerification: "status" };
   }
 
-  await fetchJson(
-    url,
-    {
-      method: "PUT",
-      headers: { ...authHeader(valid), "content-type": "application/octet-stream" },
-      body: new Uint8Array(binary),
-    },
-    fetchImpl,
-  );
+  let put;
+  try {
+    put = await fetchJsonWithHeaders(
+      url,
+      {
+        method: "PUT",
+        headers: {
+          ...authHeader(valid),
+          "content-type": "application/octet-stream",
+          [EXPECTED_SHA256_HEADER]: hash,
+        },
+        body: new Uint8Array(binary),
+      },
+      fetchImpl,
+    );
+  } catch (err) {
+    if (err instanceof HttpError && err.code === "sha256_mismatch") {
+      const actual = typeof err.body?.actual === "string" ? err.body.actual : "unknown";
+      throw new Error(`Upload rejected before deploy: server hashed the body as ${actual}, local .so is ${hash}`);
+    }
+    throw err;
+  }
+
+  // A server that does not know the header ignores it, so only an echo counts
+  // as upload-time verification. Without one, the status check below is the
+  // only check, and the result says so.
+  const echoed = put.headers?.get?.(VERIFIED_SHA256_HEADER)?.trim().toLowerCase() ?? "";
+  if (echoed && echoed !== hash) {
+    throw new Error(`Server verified ${echoed} but the local .so is ${hash}; not waiting for this deploy`);
+  }
+  const hashVerification = echoed ? "upload+status" : "status";
 
   current = await poll(
     "draft deploy",
@@ -171,7 +204,7 @@ export async function uploadAndWait({
     { timeoutMs, intervalMs, sleepImpl },
   );
 
-  return { status: current, changed: true, binarySha256: hash, binaryBytes: binary.length };
+  return { status: current, changed: true, binarySha256: hash, binaryBytes: binary.length, hashVerification };
 }
 
 export async function closeLease({
@@ -238,6 +271,13 @@ export async function fundTesterWallet({ apiUrl = "https://0tx.io", lease, addre
   );
 }
 
+const hashNote = (v) =>
+  v === "upload+status"
+    ? " · hash checked on upload and after deploy"
+    : v === "status"
+      ? " · hash checked after deploy"
+      : "";
+
 const fmtBytes = (n) => (n >= 1024 ? `${(n / 1024).toFixed(1)} KiB (${n.toLocaleString("en-US")} B)` : `${n} B`);
 
 export function formatComment(report) {
@@ -292,7 +332,7 @@ export function formatComment(report) {
     ...extraRows,
     `| **Deploy Tx** | ${txCell} |`,
     `| **Commit** | ${shortSha} |`,
-    `| **Binary** | ${fmtBytes(report.binaryBytes)} · \`${report.binarySha256.slice(0, 12)}\` |`,
+    `| **Binary** | ${fmtBytes(report.binaryBytes)} · \`${report.binarySha256.slice(0, 12)}\`${hashNote(report.hashVerification)} |`,
     `| **Lease** | \`${report.leaseId}\` · expires \`${report.expiresAt}\` |`,
     `| **Mode** | ${modeCell} |`,
     "",

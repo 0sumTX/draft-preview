@@ -201,6 +201,7 @@ async function main() {
     commitSha: envStr("GITHUB_SHA"),
     binaryBytes: uploaded.binaryBytes,
     binarySha256: uploaded.binarySha256,
+    hashVerification: uploaded.hashVerification,
     leaseId: lease.id,
     expiresAt: lease.expires_at,
     persistent: Boolean(leaseKey),
@@ -215,6 +216,7 @@ async function main() {
     "deploy-tx-url": deployTxUrl,
     "deploy-kind": uploaded.changed ? deployKind : "unchanged",
     "binary-sha256": uploaded.binarySha256,
+    "hash-verification": uploaded.hashVerification,
     "expires-at": lease.expires_at,
     status: uploaded.status.status,
   });
