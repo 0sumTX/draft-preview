@@ -1,0 +1,87 @@
+name: CLAWD proof before deployment
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      build-example:
+        description: Build the example with the CLAWD verified-build action (no deployment).
+        type: boolean
+        default: false
+permissions:
+  contents: read
+jobs:
+  proof-fixture:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Create synthetic non-ELF fixture
+        id: fixture
+        run: |
+          mkdir -p .clawd-test
+          printf 'CLAWD synthetic preview fixture v1\n' > .clawd-test/fixture.bin
+          echo "digest=$(sha256sum .clawd-test/fixture.bin | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+      - id: proof
+        uses: ./clawd-verify
+        with:
+          proof-files: formal/PreviewGate.lean
+          artifact-path: .clawd-test/fixture.bin
+          expected-sha256: ${{ steps.fixture.outputs.digest }}
+          native-fixtures: 'true'
+      - name: Confirm scoped receipt
+        env:
+          RECEIPT: ${{ steps.proof.outputs.receipt-path }}
+        run: |
+          jq -e '.claims.expectedDigestMatched and .claims.standaloneProofCheckPassed and (.claims.executionAuthorized | not) and (.claims.chainIdentityVerified | not) and (.claims.proofToExecutableRefinement | not)' "$RECEIPT"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: clawd-synthetic-proof-receipt
+          path: ${{ steps.proof.outputs.receipt-path }}
+          if-no-files-found: error
+      - id: mismatch
+        continue-on-error: true
+        uses: ./clawd-verify
+        with:
+          proof-files: formal/PreviewGate.lean
+          artifact-path: .clawd-test/fixture.bin
+          expected-sha256: '0000000000000000000000000000000000000000000000000000000000000000'
+      - name: Require digest mismatch rejection
+        env:
+          OUTCOME: ${{ steps.mismatch.outcome }}
+        run: test "$OUTCOME" = failure
+  verified-build-example:
+    if: github.event_name == 'workflow_dispatch' && inputs.build-example
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: Solizardking/actions/install-solana-verify@1d058e6f0c0fe487fefccecde1c3c87ad0375b4c
+        with:
+          version: '0.4.15'
+          cache: 'false'
+      - id: build
+        uses: Solizardking/actions/verified-build@1d058e6f0c0fe487fefccecde1c3c87ad0375b4c
+        with:
+          library-name: draft_hello
+          package: draft_hello
+          working-directory: examples/hello
+          solana-version: '3.1.14'
+          extra-args: --arch v3
+      - id: proof
+        uses: ./clawd-verify
+        with:
+          proof-files: formal/PreviewGate.lean
+          artifact-path: examples/hello/${{ steps.build.outputs.binary-path }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: clawd-example-build-evidence
+          path: |
+            examples/hello/${{ steps.build.outputs.binary-path }}
+            ${{ steps.proof.outputs.receipt-path }}
+          if-no-files-found: error
