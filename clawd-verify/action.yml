@@ -1,0 +1,58 @@
+name: CLAWD Proof Before Deployment
+description: Check standalone Lean proofs and record the digest of a local artifact without deploying.
+author: Solizardking
+branding:
+  icon: shield
+  color: purple
+inputs:
+  proof-files:
+    description: Newline-separated standalone Lean files relative to the caller workspace.
+    required: true
+  artifact-path:
+    description: Workspace-relative existing artifact path; no build or upload occurs.
+    required: true
+  expected-sha256:
+    description: Optional trusted SHA-256 of exact artifact bytes.
+    required: false
+    default: ''
+  native-fixtures:
+    description: Also check the Lean client's native unsigned synthetic fixtures.
+    required: false
+    default: 'false'
+outputs:
+  binary-sha256:
+    description: SHA-256 of exact local bytes.
+    value: ${{ steps.receipt.outputs.binary-sha256 }}
+  receipt-path:
+    description: Absolute path to local evidence JSON.
+    value: ${{ steps.receipt.outputs.receipt-path }}
+  proof-count:
+    description: Number of source files checked.
+    value: ${{ steps.lean.outputs.proof-count }}
+runs:
+  using: composite
+  steps:
+    - id: before
+      shell: bash
+      env:
+        PROOF_FILES: ${{ inputs.proof-files }}
+        ARTIFACT_PATH: ${{ inputs.artifact-path }}
+        EXPECTED_SHA256: ${{ inputs.expected-sha256 }}
+      run: node "$GITHUB_ACTION_PATH/receipt.mjs" capture
+    - id: lean
+      uses: Solizardking/lean-solana-client@52b2f72502d4a709e5e02dad90941e2196b8536e
+      with:
+        proof-files: ${{ inputs.proof-files }}
+        native-fixtures: ${{ inputs.native-fixtures }}
+    - id: receipt
+      shell: bash
+      env:
+        PROOF_FILES: ${{ inputs.proof-files }}
+        ARTIFACT_PATH: ${{ inputs.artifact-path }}
+        EXPECTED_SHA256: ${{ inputs.expected-sha256 }}
+        SNAPSHOT: ${{ steps.before.outputs.snapshot }}
+        PROOF_COUNT: ${{ steps.lean.outputs.proof-count }}
+        TOOLCHAIN: ${{ steps.lean.outputs.toolchain }}
+        NATIVE_FIXTURES: ${{ inputs.native-fixtures }}
+        NATIVE_PATH: ${{ steps.lean.outputs.native-fixture-path }}
+      run: node "$GITHUB_ACTION_PATH/receipt.mjs" finish

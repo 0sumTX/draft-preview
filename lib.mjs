@@ -65,26 +65,16 @@ export function decryptLease(raw, passphrase) {
   return validateLease(JSON.parse(plain));
 }
 
-async function fetchJsonWithHeaders(url, init, fetchImpl = fetch) {
+async function fetchJson(url, init, fetchImpl = fetch, onResponse) {
   const res = await fetchImpl(url, { ...init, redirect: "error", signal: AbortSignal.timeout(120_000) });
   const body = await res.json().catch(() => null);
   if (!res.ok) {
-    const err = new HttpError(res.status, body?.error ?? "unknown_error", init?.method ?? "GET", body?.message ?? "");
-    err.body = body;
-    throw err;
+    throw new HttpError(res.status, body?.error ?? "unknown_error", init?.method ?? "GET", body?.message ?? "");
   }
   assert(body && typeof body === "object", "Expected a JSON response");
-  return { body, headers: res.headers };
+  onResponse?.(res);
+  return body;
 }
-
-async function fetchJson(url, init, fetchImpl = fetch) {
-  return (await fetchJsonWithHeaders(url, init, fetchImpl)).body;
-}
-
-/** Request header carrying the SHA-256 (hex) of the upload body. See docs/X-Expected-Sha256.md. */
-export const EXPECTED_SHA256_HEADER = "x-expected-sha256";
-/** Response header a server sets when it checked the body against EXPECTED_SHA256_HEADER. */
-export const VERIFIED_SHA256_HEADER = "x-verified-sha256";
 
 async function poll(label, check, { timeoutMs = 240_000, intervalMs = 3_000, sleepImpl = sleep } = {}) {
   const deadline = Date.now() + timeoutMs;
@@ -139,6 +129,7 @@ export async function uploadAndWait({
   apiUrl = "https://0tx.io",
   lease,
   binary,
+  expectedSha256,
   fetchImpl = fetch,
   sleepImpl = sleep,
   timeoutMs = 240_000,
@@ -146,7 +137,13 @@ export async function uploadAndWait({
 }) {
   const valid = validateLease(lease);
   const url = `${programsBase(apiUrl)}/${valid.id}`;
-  const hash = createHash("sha256").update(binary).digest("hex");
+  // Snapshot the final payload (including optional padding) before any await.
+  const payload = Buffer.from(binary);
+  const hash = createHash("sha256").update(payload).digest("hex");
+  if (expectedSha256 !== undefined) {
+    assert(typeof expectedSha256 === "string" && /^[a-fA-F0-9]{64}$/.test(expectedSha256), "Invalid expected build SHA-256");
+    assert.equal(hash, expectedSha256.toLowerCase(), "Upload bytes do not match expected build SHA-256");
+  }
 
   let current = await poll(
     "previous upload",
@@ -158,53 +155,49 @@ export async function uploadAndWait({
   );
 
   if (current.status === "deployed" && current.binary_sha256 === hash) {
-    return { status: current, changed: false, binarySha256: hash, binaryBytes: binary.length, hashVerification: "status" };
+    return { status: current, changed: false, binarySha256: hash, binaryBytes: payload.length, uploadVerification: "unchanged-status-only" };
   }
 
-  let put;
-  try {
-    put = await fetchJsonWithHeaders(
-      url,
-      {
-        method: "PUT",
-        headers: {
-          ...authHeader(valid),
-          "content-type": "application/octet-stream",
-          [EXPECTED_SHA256_HEADER]: hash,
-        },
-        body: new Uint8Array(binary),
+  let uploadVerification = "status-only";
+  await fetchJson(
+    url,
+    {
+      method: "PUT",
+      headers: {
+        ...authHeader(valid),
+        "content-type": "application/octet-stream",
+        "x-expected-sha256": hash,
       },
-      fetchImpl,
-    );
-  } catch (err) {
-    if (err instanceof HttpError && err.code === "sha256_mismatch") {
-      const actual = typeof err.body?.actual === "string" ? err.body.actual : "unknown";
-      throw new Error(`Upload rejected before deploy: server hashed the body as ${actual}, local .so is ${hash}`);
-    }
-    throw err;
-  }
-
-  // A server that does not know the header ignores it, so only an echo counts
-  // as upload-time verification. Without one, the status check below is the
-  // only check, and the result says so.
-  const echoed = put.headers?.get?.(VERIFIED_SHA256_HEADER)?.trim().toLowerCase() ?? "";
-  if (echoed && echoed !== hash) {
-    throw new Error(`Server verified ${echoed} but the local .so is ${hash}; not waiting for this deploy`);
-  }
-  const hashVerification = echoed ? "upload+status" : "status";
+      body: new Uint8Array(payload),
+    },
+    fetchImpl,
+    (response) => {
+      const echo = response.headers.get("x-verified-sha256");
+      // Missing echo means an older service may have ignored the header.
+      if (echo === null) return;
+      assert(response.status === 202 && echo === hash, "Invalid X-Verified-Sha256 upload acknowledgement");
+      uploadVerification = "server-verified";
+    },
+  );
 
   current = await poll(
     "draft deploy",
     async () => {
       const status = await fetchJson(url, { method: "GET" }, fetchImpl);
       if (status.status === "deploying") return undefined;
-      if (status.status === "deployed" && status.binary_sha256 === hash) return status;
+      if (status.status === "deployed") {
+        const actual = typeof status.binary_sha256 === "string" && /^[a-f0-9]{64}$/i.test(status.binary_sha256)
+          ? status.binary_sha256.toLowerCase()
+          : "(missing or malformed)";
+        assert.equal(actual, hash, "Deployed binary SHA-256 mismatch; inspect lease before retrying");
+        return status;
+      }
       throw new Error(`Draft upload ended as ${status.status}: ${status.error ?? "unexpected binary"}`);
     },
     { timeoutMs, intervalMs, sleepImpl },
   );
 
-  return { status: current, changed: true, binarySha256: hash, binaryBytes: binary.length, hashVerification };
+  return { status: current, changed: true, binarySha256: hash, binaryBytes: payload.length, uploadVerification };
 }
 
 export async function closeLease({
@@ -271,13 +264,6 @@ export async function fundTesterWallet({ apiUrl = "https://0tx.io", lease, addre
   );
 }
 
-const hashNote = (v) =>
-  v === "upload+status"
-    ? " · hash checked on upload and after deploy"
-    : v === "status"
-      ? " · hash checked after deploy"
-      : "";
-
 const fmtBytes = (n) => (n >= 1024 ? `${(n / 1024).toFixed(1)} KiB (${n.toLocaleString("en-US")} B)` : `${n} B`);
 
 export function formatComment(report) {
@@ -332,7 +318,7 @@ export function formatComment(report) {
     ...extraRows,
     `| **Deploy Tx** | ${txCell} |`,
     `| **Commit** | ${shortSha} |`,
-    `| **Binary** | ${fmtBytes(report.binaryBytes)} · \`${report.binarySha256.slice(0, 12)}\`${hashNote(report.hashVerification)} |`,
+    `| **Binary** | ${fmtBytes(report.binaryBytes)} · \`${report.binarySha256.slice(0, 12)}\` |`,
     `| **Lease** | \`${report.leaseId}\` · expires \`${report.expiresAt}\` |`,
     `| **Mode** | ${modeCell} |`,
     "",
