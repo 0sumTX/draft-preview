@@ -23,3 +23,11 @@ The workflow runs a synthetic fixture test and mismatch rejection automatically.
 ## Licensing
 
 Upstream MIT license and previous grants are preserved. New integration code is contributed under the repository's current MIT license; this does not import or license any separately proprietary CLAWD implementation. The unrelated closed npm candidate is not merged here.
+
+## Two-build evidence candidate
+
+After merging, manually dispatch `clawd-reproducible-build.yml` on the reviewed main commit. Two separate hosted runner jobs build the same locked source revision with the configured pinned verified-build image and no solana-verify executable cache. The comparison job rehashes and byte-compares both ELF files, checks source/run/config metadata, and passes the agreed hash to the existing Lean receipt action. Download `clawd-two-build-evidence` only from a successful run. A match is observed reproducibility under this specific configuration, not independent human review, full compiler correctness, or permission to deploy. The existing example devnet preview workflow is separate and unchanged. No automatic deployment is part of this workflow.
+
+```sh
+gh workflow run clawd-reproducible-build.yml --repo Solizardking/draft-preview --ref main
+```
