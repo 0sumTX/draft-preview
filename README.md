@@ -1,5 +1,7 @@
 # 0tx draft · Solana Devnet PR Preview Action
 
+**CLAWD integration candidate:** [Proof Before Deployment](docs/CLAWD-ACTIONS.md) combines our pinned Lean client action and verified-build actions with local digest receipts. Verification-only CI never reserves or deploys a lease. Upstream MIT and attribution are preserved.
+
 Drop-in GitHub Action that gives every Solana pull request a live devnet program preview with **0 SOL, no funded CI wallet, no RPC key, and no 0tx account**:
 
 - Reserves a devnet Program ID from [0tx.io/draft](https://0tx.io/draft) (pooled rent, automatically reclaimed on close or expiry).
