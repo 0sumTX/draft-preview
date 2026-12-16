@@ -1,6 +1,6 @@
 # CLAWD Proof Before Deployment
 
-This fork integrates the verified Lean Solana Client action at `52b2f72502d4a709e5e02dad90941e2196b8536e` and the CLAWD action suite at `1d058e6f0c0fe487fefccecde1c3c87ad0375b4c`. The existing 0tx deployment action remains a separate operation.
+This fork integrates the verified Lean Solana Client action at `5454a167d25fa08f52c28529eb60be85ec674fbb` and the CLAWD action suite at `1d058e6f0c0fe487fefccecde1c3c87ad0375b4c`. The existing 0tx deployment action remains a separate operation.
 
 ## Reusable verification-only action
 

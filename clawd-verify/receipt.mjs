@@ -44,7 +44,7 @@ async function main(){
   if(Number(env.PROOF_COUNT)!==after.proofs.length||env.TOOLCHAIN!=="leanprover/lean4:v4.36.0")throw new Error("Unexpected Lean action evidence");
   const native=env.NATIVE_FIXTURES==="true"?await hash(env.NATIVE_PATH):null;
   if(native&&native.bytes!==600)throw new Error("Unexpected native fixture size");
-  const receipt={schema:"clawd/draft-evidence/v1",repository:env.GITHUB_REPOSITORY,runId:env.GITHUB_RUN_ID,runAttempt:env.GITHUB_RUN_ATTEMPT,...after,lean:{clientCommit:"52b2f72502d4a709e5e02dad90941e2196b8536e",toolchain:env.TOOLCHAIN,sourceFilesChecked:Number(env.PROOF_COUNT),nativeSyntheticFixtures:native},claims:{localDigestRecorded:true,expectedDigestMatched:after.expectedSha256!==null,standaloneProofCheckPassed:true,proofToExecutableRefinement:false,reproducibleBuildProven:false,chainIdentityVerified:false,axiomCertified:false,hadesCertified:false,executionAuthorized:false,deployPerformed:false}};
+  const receipt={schema:"clawd/draft-evidence/v1",repository:env.GITHUB_REPOSITORY,runId:env.GITHUB_RUN_ID,runAttempt:env.GITHUB_RUN_ATTEMPT,...after,lean:{clientRef:"Solizardking/lean-solana-client@5454a167d25fa08f52c28529eb60be85ec674fbb",toolchain:env.TOOLCHAIN,sourceFilesChecked:Number(env.PROOF_COUNT),nativeSyntheticFixtures:native},claims:{localDigestRecorded:true,expectedDigestMatched:after.expectedSha256!==null,standaloneProofCheckPassed:true,proofToExecutableRefinement:false,reproducibleBuildProven:false,chainIdentityVerified:false,axiomCertified:false,hadesCertified:false,executionAuthorized:false,deployPerformed:false}};
   const dir=mkdtempSync(join(env.RUNNER_TEMP,"clawd-draft-receipt-"));
   const path=join(dir,"receipt.json");
   writeFileSync(path,JSON.stringify(receipt,null,2)+"\n");

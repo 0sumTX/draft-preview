@@ -40,7 +40,7 @@ runs:
         EXPECTED_SHA256: ${{ inputs.expected-sha256 }}
       run: node "$GITHUB_ACTION_PATH/receipt.mjs" capture
     - id: lean
-      uses: Solizardking/lean-solana-client@52b2f72502d4a709e5e02dad90941e2196b8536e
+      uses: Solizardking/lean-solana-client@5454a167d25fa08f52c28529eb60be85ec674fbb
       with:
         proof-files: ${{ inputs.proof-files }}
         native-fixtures: ${{ inputs.native-fixtures }}
