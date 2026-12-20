@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -34,6 +34,16 @@ const jsonRes = (body, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
 
 const noSleep = async () => {};
+
+test("the native Rust quick starts request the same sBPF v3 tools the Action caches", () => {
+  const read = (file) => readFileSync(new URL(file, import.meta.url), "utf8");
+  const version = read("action.yml").match(/download\/(v[\d.]+)\/platform-tools-linux-x86_64/)[1];
+  for (const file of ["README.md", "SKILL.md"]) {
+    const workflow = read(file).split("```yaml")[1].split("```")[0];
+    assert.match(workflow, /install-sbf: true/, file);
+    assert.ok(workflow.includes(`build-cmd: cargo build-sbf --tools-version ${version} --arch v3`), file);
+  }
+});
 
 const receipt = { network: "devnet", devnet_address: LEASE.program_id, sol: 0.1, devnet_tx: "2".repeat(88) };
 const challenge = { error: "pow_required", pow_challenge: "demo", bits: 7, expires_at: "2035-01-01T00:00:00Z" };

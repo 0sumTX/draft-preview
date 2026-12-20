@@ -224,11 +224,11 @@ runs:
         COMMENT: ${{ inputs.comment }}
         GH_TOKEN: ${{ inputs.github-token }}
         PR_NUMBER: ${{ github.event.pull_request.number }}
-        SBF_DIR: ${{ steps.ctx.outputs.sbf-dir }}
+        DRAFT_SBF_DIR: ${{ steps.ctx.outputs.sbf-dir }}
       run: |
-        if [[ -n "$SBF_DIR" ]]; then
-          export PATH="$SBF_DIR/bin:$PATH"
-          export SOLANA_PLATFORM_TOOLS_DIR="$SBF_DIR"
+        if [[ -n "$DRAFT_SBF_DIR" ]]; then
+          export PATH="$DRAFT_SBF_DIR/bin:$PATH"
+          export SOLANA_PLATFORM_TOOLS_DIR="$DRAFT_SBF_DIR"
         fi
         node "${{ github.action_path }}/index.mjs" deploy
 

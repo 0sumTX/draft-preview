@@ -9,10 +9,13 @@ Deploy and upgrade Solana sBPF v3 programs on devnet with **0 SOL, no funded CI 
 
 ## GitHub Actions (per-PR devnet deploys)
 
+Start with the [complete workflow](https://github.com/0sumTX/draft-preview#quick-start-copy-into-githubworkflowsdraft-previewyml) for same-repo PRs. On Linux x64 with Cargo and rustup, v1.2.1+ can install and cache the compiler for the build step. Keep the explicit platform tools version. Omit `install-sbf` if the repo provides its own compiler. Anchor projects still need their Anchor toolchain.
+
 ```yaml
 - uses: 0sumTX/draft-preview@v1
   with:
-    build-cmd: cargo build-sbf --arch v3
+    install-sbf: true
+    build-cmd: cargo build-sbf --tools-version v1.56 --arch v3
     so-path: target/deploy/my_program.so
     lease-key: ${{ secrets.DRAFT_PREVIEW_KEY }} # optional: upgrades same ID & reclaims rent on PR close
 ```
@@ -25,7 +28,7 @@ The Action uploads it after the program is live, including on unchanged builds. 
 
 ```sh
 # Deploy or upgrade in place (saves lease to .draft-lease.json)
-npx github:0sumTX/draft-preview deploy target/deploy/my_program.so --build "cargo build-sbf --arch v3"
+npx github:0sumTX/draft-preview deploy target/deploy/my_program.so --build "cargo build-sbf --tools-version v1.56 --arch v3"
 
 # Host Anchor/Codama IDL publicly with CORS
 npx github:0sumTX/draft-preview idl target/idl/my_program.json

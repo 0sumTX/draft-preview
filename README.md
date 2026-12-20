@@ -2,7 +2,7 @@
 
 Open a pull request and get a live Solana program in a GitHub comment. Draft covers the rent. Reviewers can try supported instructions in the browser without a wallet.
 
-[Try the high score demo](https://github.com/0sumTX/draft-preview-demo/pull/2) · [Add the workflow](#quick-start-copy-into-githubworkflowsdraft-previewyml)
+[Try the swap demo](https://github.com/0sumTX/draft-preview-demo/pull/3#issuecomment-7885209730) · [Add the workflow](#quick-start-copy-into-githubworkflowsdraft-previewyml)
 
 The Action runs your build with `DRAFT_PROGRAM_ID`, deploys the sBPF v3 binary and updates one PR comment. No funded CI wallet, RPC key or 0tx account required.
 
@@ -10,6 +10,8 @@ The Action runs your build with `DRAFT_PROGRAM_ID`, deploys the sBPF v3 binary a
 - Set `lease-key` to keep the same program ID across pushes and reclaim rent when the PR closes. Without it, each run gets a fresh preview that expires automatically.
 
 ## Quick start (copy into `.github/workflows/draft-preview.yml`)
+
+Replace `my_program.so` with your program's filename. This workflow runs on branches in the same repo. Only use a lease key on branches you trust.
 
 ```yaml
 name: Solana devnet preview
@@ -36,22 +38,22 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Install Solana CLI (Agave 3.1.14)
-        if: github.event.action != 'closed'
-        run: |
-          curl --fail --silent --show-error --location https://release.anza.xyz/v3.1.14/install -o "$RUNNER_TEMP/agave-install.sh"
-          sh "$RUNNER_TEMP/agave-install.sh"
-          echo "$HOME/.local/share/solana/install/active_release/bin" >> "$GITHUB_PATH"
-
       - uses: 0sumTX/draft-preview@v1
         with:
-          build-cmd: cargo build-sbf --arch v3
+          install-sbf: true
+          build-cmd: cargo build-sbf --tools-version v1.56 --arch v3
           so-path: target/deploy/my_program.so
           # Optional: set a random 32-byte secret (`openssl rand -hex 32`) to
           # upgrade the same Program ID across commits and reclaim rent on PR close.
           # Omit for zero-secret ephemeral previews (rent auto-reclaims on expiry).
           lease-key: ${{ secrets.DRAFT_PREVIEW_KEY }}
 ```
+
+### Faster repeat builds
+
+In v1.2.1 and later, `install-sbf: true` replaces the separate Solana CLI install for this native Rust build. On Linux x64, Draft verifies the downloaded archives and caches only `cargo-build-sbf` and platform tools v1.56. Each push still runs your build. Closing the PR skips setup.
+
+Keep `--tools-version v1.56 --arch v3` in the build command. If your workflow already installs a compiler or uses a prebuilt binary, leave `install-sbf` off. The option does not install Anchor or the full Solana CLI.
 
 ## Anchor programs
 
@@ -63,7 +65,7 @@ Use a runner with your project’s Anchor toolchain. Set `declare_id!` and the e
           build-cmd: |
             sed -i "s/declare_id!(\".*\")/declare_id!(\"$DRAFT_PROGRAM_ID\")/" programs/my_prog/src/lib.rs
             sed -i "/^\[programs\.devnet\]/,/^\[/s/^my_prog = .*/my_prog = \"$DRAFT_PROGRAM_ID\"/" Anchor.toml
-            anchor build -- --arch v3
+            anchor build -- --tools-version v1.56 --arch v3
           so-path: target/deploy/my_prog.so
           lease-key: ${{ secrets.DRAFT_PREVIEW_KEY }}
 ```
@@ -87,6 +89,7 @@ For a nonempty top-level `instructions` array, **Simulate** opens the preview’
 | `so-path` | On deploy | `""` | Path to compiled sBPF v3 `.so` binary (relative to `working-directory` or absolute). |
 | `idl-path` | No | `""` | IDL JSON to publish after deployment. Relative paths resolve from `working-directory`. |
 | `build-cmd` | No | `""` | Shell command to build after reserving `DRAFT_PROGRAM_ID`. |
+| `install-sbf` | No | `false` | Set up the cached sBPF compiler for `build-cmd` on Linux x64. Requires Cargo and rustup. |
 | `working-directory` | No | `.` | Working directory for `build-cmd`, `so-path` and `idl-path`. |
 | `max-bytes` | No | server default | Reserve size upper bound in bytes (smaller values reserve less pool rent). |
 | `pad-to-max-bytes` | No | `false` | Zero-pad `.so` up to `max-bytes` so small upgrades avoid devnet data extension. |
@@ -103,11 +106,11 @@ For a nonempty top-level `instructions` array, **Simulate** opens the preview’
 
 ## One-command CLI (zero dependencies)
 
-Run straight from GitHub with Node >= 20—no npm install, no funded wallet:
+Use Node 20 or later. The local build below needs `cargo-build-sbf` on your path.
 
 ```sh
 # Deploy or upgrade in place (saves lease credential to .draft-lease.json)
-npx github:0sumTX/draft-preview deploy target/deploy/my_program.so --build "cargo build-sbf --arch v3"
+npx github:0sumTX/draft-preview deploy target/deploy/my_program.so --build "cargo build-sbf --tools-version v1.56 --arch v3"
 
 # Host Anchor/Codama IDL publicly with CORS
 npx github:0sumTX/draft-preview idl target/idl/my_program.json
@@ -137,6 +140,8 @@ npx skills add 0sumTX/draft-preview
 ```
 
 ## Examples
+
+In the [swap PR](https://github.com/0sumTX/draft-preview-demo/pull/3#issuecomment-7885209730), choose **Simulate** and open **Simulate on Devnet** under `check_swap`. Run with `995`, then `996`. The first matches the quote and succeeds. The second exceeds it and fails as expected.
 
 In [PR #2](https://github.com/0sumTX/draft-preview-demo/pull/2), choose **Simulate** and open **Simulate on Devnet** under `check_score`. Run with `42` and then `43`. Only the second score should beat the record. Check the comment for the current lease expiry.
 
