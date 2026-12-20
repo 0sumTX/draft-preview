@@ -69,7 +69,9 @@ async function fetchJson(url, init, fetchImpl = fetch, onResponse) {
   const res = await fetchImpl(url, { ...init, redirect: "error", signal: AbortSignal.timeout(120_000) });
   const body = await res.json().catch(() => null);
   if (!res.ok) {
-    throw new HttpError(res.status, body?.error ?? "unknown_error", init?.method ?? "GET", body?.message ?? "");
+    const err = new HttpError(res.status, body?.error ?? "unknown_error", init?.method ?? "GET", body?.message ?? "");
+    if (res.status === 428 && body?.error === "pow_required") err.challenge = body;
+    throw err;
   }
   assert(body && typeof body === "object", "Expected a JSON response");
   onResponse?.(res);
@@ -250,21 +252,68 @@ export async function uploadIdlFile({ apiUrl = "https://0tx.io", lease, idl, fet
   );
 }
 
-export async function fundTesterWallet({ apiUrl = "https://0tx.io", lease, address, fetchImpl = fetch }) {
-  const valid = validateLease(lease);
+function hasLeadingZeroBits(buf, bits) {
+  let remaining = bits;
+  for (const byte of buf) {
+    if (remaining <= 0) return true;
+    if (remaining >= 8) {
+      if (byte !== 0) return false;
+      remaining -= 8;
+    } else {
+      const mask = 0xff << (8 - remaining);
+      return (byte & mask) === 0;
+    }
+  }
+  return true;
+}
+
+export function solvePow({ pow_challenge: challenge, bits, expires_at: expiresAt }) {
+  const start = Date.now();
+  const deadline = Math.min(Date.parse(expiresAt), start + 5 * 60_000);
+  if (typeof challenge !== "string" || !challenge || !Number.isInteger(bits) || bits < 1 || bits > 28 || !Number.isFinite(deadline)) {
+    throw new Error("Invalid proof-of-work challenge");
+  }
+  for (let nonce = 0; Date.now() < deadline; nonce++) {
+    const digest = createHash("sha256").update(`${challenge}:${nonce}`).digest();
+    if (hasLeadingZeroBits(digest, bits)) {
+      return { nonce: String(nonce), ms: Date.now() - start };
+    }
+  }
+  throw new Error("Proof-of-work challenge expired");
+}
+
+export function assertDripReceipt(body, address, amount) {
+  assert(!body.error && body.network === "devnet" && body.devnet_address === address && body.sol === amount &&
+    typeof body.devnet_tx === "string" && /^[1-9A-HJ-NP-Za-km-z]{64,88}$/.test(body.devnet_tx), "Invalid drip receipt");
+}
+
+export async function requestDrip({ apiUrl = "https://0tx.io", address, lease = null, amount = null, fetchImpl = fetch }) {
   assert(typeof address === "string" && BASE58_RE.test(address), "Invalid Solana devnet wallet address");
-  return fetchJson(
-    `${programsBase(apiUrl)}/${valid.id}/fund-tester`,
-    {
-      method: "POST",
-      headers: { ...authHeader(valid), "content-type": "application/json" },
-      body: JSON.stringify({ devnet_address: address }),
-    },
-    fetchImpl,
-  );
+  const base = apiUrl.replace(/\/+$/, "");
+  amount ??= (await fetchJson(`${base}/drip/v1/stats`, { method: "GET" }, fetchImpl)).drip_amount_sol;
+  assert(Number.isFinite(amount) && amount > 0, "Invalid drip amount");
+  const url = lease ? `${programsBase(base)}/${lease.id}/fund-tester` : `${base}/drip/v1/sol`;
+  const post = (proof) => fetchJson(url, {
+    method: "POST",
+    headers: { ...(lease && authHeader(lease)), "content-type": "application/json" },
+    body: JSON.stringify({ devnet_address: address, sol: amount, ...proof }),
+  }, fetchImpl, (res) => assert.equal(res.status, 200, "Unexpected drip status"));
+
+  const receipt = await post().catch((err) => {
+    if (!(err instanceof HttpError && err.challenge)) throw err;
+    const { nonce } = solvePow(err.challenge);
+    return post({ pow_challenge: err.challenge.pow_challenge, pow_nonce: nonce });
+  });
+  assertDripReceipt(receipt, address, amount);
+  return receipt;
+}
+
+export async function fundTesterWallet({ apiUrl, lease, address, fetchImpl }) {
+  return requestDrip({ apiUrl, lease: validateLease(lease), address, fetchImpl });
 }
 
 const fmtBytes = (n) => (n >= 1024 ? `${(n / 1024).toFixed(1)} KiB (${n.toLocaleString("en-US")} B)` : `${n} B`);
+const PREVIEW_FOOTER = '<sub>Deployed via <a href="https://0tx.io/draft">0tx.io/draft</a> · <a href="https://github.com/0sumTX/draft-preview#quick-start-copy-into-githubworkflowsdraft-previewyml">Add previews to your repo</a></sub>';
 
 export function formatComment(report) {
   if (report.kind === "closed") {
@@ -283,7 +332,7 @@ export function formatComment(report) {
       `| **Program ID** | [\`${report.programId}\`](${explorer}) |`,
       `| **Lease** | \`${report.leaseId}\` |`,
       "",
-      '<sub>Powered by <a href="https://0tx.io/draft">0tx.io/draft</a> · zero-SOL pooled devnet rent.</sub>',
+      PREVIEW_FOOTER,
     ].join("\n");
   }
 
@@ -298,7 +347,11 @@ export function formatComment(report) {
     ? "Persistent PR lease (upgrades in place, reclaims rent on close)"
     : "Ephemeral lease (set `lease-key` for sticky in-place upgrades)";
   const extraRows = [];
-  if (report.previewUrl) extraRows.push(`| **Preview** | [0tx.io/draft/p/${report.programId.slice(0, 8)}…](${report.previewUrl}) |`);
+  if (report.previewUrl) {
+    const simulate = report.canSimulate ? ` · [Simulate](${report.previewUrl}#idl)` : "";
+    extraRows.push(`| **Preview** | [Open preview](${report.previewUrl})${simulate} |`);
+  }
+  if (report.idlFailed) extraRows.push("| **Interface** | IDL upload failed. Check the workflow logs. |");
   if (report.rentFrontedSol) extraRows.push(`| **Rent Fronted** | **${report.rentFrontedSol} devnet SOL** (0 SOL paid by CI) |`);
   const ixs = report.programInfo?.instructions;
   if (Array.isArray(ixs) && ixs.length) {
@@ -322,7 +375,7 @@ export function formatComment(report) {
     `| **Lease** | \`${report.leaseId}\` · expires \`${report.expiresAt}\` |`,
     `| **Mode** | ${modeCell} |`,
     "",
-    '<sub>Deployed with 0 SOL via <a href="https://0tx.io/draft">0tx.io/draft</a> (pooled devnet rent, auto-reclaimed on PR close or expiry).</sub>',
+    PREVIEW_FOOTER,
   ].join("\n");
 }
 

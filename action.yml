@@ -10,12 +10,16 @@ inputs:
     description: "Path to the compiled sBPF v3 .so binary (relative to working-directory or absolute). Required on deploy."
     required: false
     default: ""
+  idl-path:
+    description: "Optional Anchor or Codama IDL JSON to publish with the preview. Public by default. Relative to working-directory and inside the workspace."
+    required: false
+    default: ""
   build-cmd:
     description: "Optional shell command to compile the program after reserving the program ID (exported as DRAFT_PROGRAM_ID)."
     required: false
     default: ""
   working-directory:
-    description: "Working directory for build-cmd and relative so-path."
+    description: "Working directory for build-cmd, so-path and idl-path."
     required: false
     default: "."
   max-bytes:
@@ -178,6 +182,7 @@ runs:
         WORKING_DIRECTORY: ${{ inputs.working-directory }}
         BUILD_CMD: ${{ inputs.build-cmd }}
         SO_PATH: ${{ inputs.so-path }}
+        IDL_PATH: ${{ inputs.idl-path }}
         MAX_BYTES: ${{ inputs.max-bytes }}
         PAD_TO_MAX_BYTES: ${{ inputs.pad-to-max-bytes }}
         EXPECTED_SHA256: ${{ inputs.expected-sha256 }}

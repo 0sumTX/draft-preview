@@ -32,7 +32,7 @@ Commands:
     --max-bytes <int>       Reserve size upper bound in bytes
     --pad                   Zero-pad .so to --max-bytes
   idl <path.json>           Upload Anchor/Codama IDL JSON to the active lease (hosted publicly with CORS)
-  fund-tester <pubkey>      Send 0.1 devnet SOL to one test wallet per deployed lease (shares drip limits)
+  fund-tester <pubkey>      Request one devnet drip per deployed lease (shares drip limits)
   extend                    Extend the active lease (up to 30 days from now)
   status                    Show current lease status, fronted rent, and links
   close                     Close the lease early, reclaim devnet SOL rent, and delete local lease file
@@ -140,7 +140,8 @@ async function main() {
     assert(arg, "Usage: fund-tester <devnet-wallet-address>");
     const lease = requireLease(leasePath);
     const res = await fundTesterWallet({ apiUrl, lease, address: arg });
-    console.log(`Funded tester ${arg}: ${res.sol ?? 0.1} devnet SOL`);
+    console.log(`Funded tester ${arg}: ${res.sol} devnet SOL`);
+    console.log(`Transaction: ${res.devnet_tx}`);
     if (res.explorer) console.log(`Explorer: ${res.explorer}`);
     return;
   }

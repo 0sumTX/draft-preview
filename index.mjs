@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
-import { isAbsolute, resolve } from "node:path";
+import { appendFileSync, existsSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
+import { isAbsolute, resolve, sep } from "node:path";
 import {
   closeLease,
   decryptLease,
@@ -10,6 +10,7 @@ import {
   padBinary,
   prepareLease,
   uploadAndWait,
+  uploadIdlFile,
   upsertPrComment,
   validateLease,
 } from "./lib.mjs";
@@ -66,6 +67,25 @@ function readExistingLease(leaseFile, encFile, leaseKey) {
     return lease;
   }
   return undefined;
+}
+
+function readIdl(workDir, input) {
+  const file = realpathSync(resolve(workDir, input));
+  const workspace = realpathSync(envStr("GITHUB_WORKSPACE") || workDir);
+  assert(file.startsWith(workspace + sep), "idl-path must resolve inside the workspace");
+  const stat = statSync(file);
+  assert(stat.isFile() && stat.size <= 512 * 1024, "idl-path must be a file up to 512 KiB");
+  const raw = readFileSync(file, "utf8");
+  let idl;
+  try {
+    idl = JSON.parse(raw);
+  } catch {
+    // JSON.parse errors may quote a private file selected by mistake.
+    throw new Error("idl-path must contain valid JSON");
+  }
+  assert(Array.isArray(idl?.instructions) || Array.isArray(idl?.program?.instructions),
+    "idl-path must point to an Anchor or Codama IDL with an instructions array");
+  return idl;
 }
 
 function resolvePrNumber() {
@@ -165,10 +185,14 @@ async function main() {
   const buildCmd = envStr("BUILD_CMD");
   if (buildCmd) {
     console.log(`Building program for DRAFT_PROGRAM_ID=${lease.program_id}...`);
+    const buildEnv = { ...process.env, DRAFT_PROGRAM_ID: lease.program_id };
+    for (const secretKey of ["GH_TOKEN", "GITHUB_TOKEN", "LEASE_KEY", "LEASE_FILE", "LEASE_ENC_FILE"]) {
+      delete buildEnv[secretKey];
+    }
     const child = spawnSync("bash", ["-euo", "pipefail", "-c", buildCmd], {
       cwd: workDir,
       stdio: "inherit",
-      env: { ...process.env, DRAFT_PROGRAM_ID: lease.program_id },
+      env: buildEnv,
     });
     if (child.status !== 0) {
       throw new Error(`build-cmd exited with status ${child.status ?? "unknown"}`);
@@ -183,8 +207,20 @@ async function main() {
     padToMaxBytes: envBool("PAD_TO_MAX_BYTES", false),
   });
 
+  const idlPath = envStr("IDL_PATH");
+  const idl = idlPath ? readIdl(workDir, idlPath) : null;
   const uploaded = await uploadAndWait({ apiUrl, lease, binary, expectedSha256: envStr("EXPECTED_SHA256") || undefined });
   console.log(`Upload integrity: ${uploaded.uploadVerification}`);
+  let idlError;
+  if (idl) {
+    try {
+      // An interface can change even when the program bytes are unchanged.
+      await uploadIdlFile({ apiUrl, lease, idl });
+    } catch (err) {
+      // Report the live binary on the PR before failing the step.
+      idlError = err;
+    }
+  }
   const explorer = uploaded.status.explorer ?? `https://explorer.solana.com/address/${lease.program_id}?cluster=devnet`;
   const deployTxUrl = uploaded.status.last_deploy_explorer ?? "";
   const deployKind = uploaded.status.last_deploy_kind ?? "deploy";
@@ -196,6 +232,8 @@ async function main() {
     programId: lease.program_id,
     explorer,
     previewUrl: uploaded.status.preview_url ?? `${apiUrl.replace(/\/+$/, "")}/draft/p/${lease.program_id}`,
+    canSimulate: !idlError && Array.isArray(idl?.instructions) && idl.instructions.length > 0,
+    idlFailed: Boolean(idlError),
     rentFrontedSol: uploaded.status.rent_fronted_sol ?? null,
     programInfo: uploaded.status.program_info ?? null,
     deployTxUrl,
@@ -220,6 +258,7 @@ async function main() {
     "expires-at": lease.expires_at,
     status: uploaded.status.status,
   });
+  if (idlError) throw idlError;
 }
 
 main().catch((err) => {

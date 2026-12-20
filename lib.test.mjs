@@ -1,12 +1,21 @@
 import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
+import { once } from "node:events";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
 import { test } from "node:test";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 import {
   COMMENT_MARKER,
   closeLease,
   decryptLease,
   encryptLease,
   formatComment,
+  fundTesterWallet,
   padBinary,
   prepareLease,
   uploadAndWait,
@@ -25,6 +34,58 @@ const jsonRes = (body, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
 
 const noSleep = async () => {};
+
+const receipt = { network: "devnet", devnet_address: LEASE.program_id, sol: 0.1, devnet_tx: "2".repeat(88) };
+const challenge = { error: "pow_required", pow_challenge: "demo", bits: 7, expires_at: "2035-01-01T00:00:00Z" };
+
+function fundTester(post) {
+  return fundTesterWallet({ lease: LEASE, address: receipt.devnet_address, fetchImpl: async (url, init) => {
+    if (url === "https://0tx.io/drip/v1/stats") {
+      assert.equal(init.headers?.authorization, undefined);
+      return jsonRes({ drip_amount_sol: receipt.sol });
+    }
+    assert.equal(url, `https://0tx.io/draft/v1/programs/${LEASE.id}/fund-tester`);
+    assert.equal(init.headers.authorization, `Bearer ${LEASE.lease_secret}`);
+    assert.equal(init.redirect, "error");
+    const payload = JSON.parse(init.body);
+    assert.equal(payload.devnet_address, receipt.devnet_address);
+    return post(payload);
+  } });
+}
+
+test("fund-tester retries a challenge once on the authenticated lease URL and checks the receipt", async () => {
+  let calls = 0;
+  const result = await fundTester((body) => {
+    if (++calls === 1) return jsonRes(challenge, 428);
+    assert.equal(body.pow_challenge, challenge.pow_challenge);
+    assert.ok(createHash("sha256").update(`demo:${body.pow_nonce}`).digest()[0] <= 1);
+    return jsonRes(receipt);
+  });
+  assert.equal(calls, 2);
+  assert.deepEqual(result, receipt);
+});
+
+test("fund-tester never reports funding on a missing or mismatched receipt", async () => {
+  for (const patch of [{ devnet_tx: undefined }, { devnet_tx: "bad" }, { network: "other" }, { sol: 1 }, { devnet_address: "other" }]) {
+    await assert.rejects(fundTester(() => jsonRes({ ...receipt, ...patch })), /invalid drip receipt/i);
+  }
+});
+
+test("fund-tester stops on pending delivery, a limit, an expired challenge or a second challenge", async () => {
+  for (const [status, body, maxCalls, reason] of [
+    [502, { error: "delivery_pending" }, 1, /delivery_pending/],
+    [429, { error: "rate_limited" }, 1, /rate_limited/],
+    [428, { ...challenge, expires_at: "2000-01-01T00:00:00Z" }, 1, /expired/],
+    [428, challenge, 2, /pow_required/],
+  ]) {
+    let calls = 0;
+    await assert.rejects(fundTester(() => {
+      assert.ok(++calls <= maxCalls);
+      return jsonRes(body, status);
+    }), reason);
+    assert.equal(calls, maxCalls);
+  }
+});
 
 test("validateLease accepts valid lease and rejects malformed fields", () => {
   assert.deepEqual(validateLease(LEASE), LEASE);
@@ -165,6 +226,92 @@ test("formatComment includes sticky marker and renders deployed, upgraded, and c
   });
   assert.ok(closed.startsWith(COMMENT_MARKER));
   assert.match(closed, /reclaimed \*\*0\.084823 devnet SOL\*\*/);
+  for (const comment of [deployed, closed]) {
+    assert.match(comment, /github\.com\/0sumTX\/draft-preview#quick-start[^"]*">Add previews to your repo/);
+    assert.doesNotMatch(comment, /Simulate/);
+  }
+});
+
+async function deployFixture(t, { unchanged = false, rejectIdl = false } = {}) {
+  const root = mkdtempSync(join(tmpdir(), "draft-preview-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const project = join(root, "program");
+  mkdirSync(project);
+  writeFileSync(join(root, "lease.json"), JSON.stringify(LEASE));
+  writeFileSync(join(project, "test.so"), "test-binary");
+  const hash = createHash("sha256").update("test-binary").digest("hex");
+  const requests = [];
+  let deployed = unchanged;
+  const server = createServer(async (req, res) => {
+    let body = "";
+    for await (const part of req) body += part;
+    const path = req.url.replace(`/draft/v1/programs/${LEASE.id}`, "");
+    requests.push(`${req.method} ${path || "/"}`);
+    const send = (data, status = 200) => res.writeHead(status).end(JSON.stringify(data));
+    if (req.method === "GET") return send(deployed ? { status: "deployed", binary_sha256: hash } : { status: "ready" });
+    if (req.headers.authorization !== `Bearer ${LEASE.lease_secret}`) return send({}, 401);
+    if (path === "/idl") {
+      if (rejectIdl) return send({ error: "invalid_idl" }, 400);
+      if (JSON.parse(body).instructions?.[0]?.name !== "check") return send({}, 422);
+      return send({ idl_url: "https://example.org/idl" });
+    }
+    deployed = true;
+    return send({ status: "deploying" }, 202);
+  }).listen(0, "127.0.0.1");
+  t.after(() => server.close());
+  await once(server, "listening");
+  const apiUrl = `http://127.0.0.1:${server.address().port}`;
+  const script = fileURLToPath(new URL("./index.mjs", import.meta.url));
+  const deploy = (idlPath = "") => promisify(execFile)(process.execPath, [script, "deploy"], {
+    env: { API_URL: apiUrl, LEASE_FILE: join(root, "lease.json"), WORKING_DIRECTORY: project,
+      GITHUB_WORKSPACE: project, SO_PATH: "test.so", IDL_PATH: idlPath, COMMENT: "false" },
+    timeout: 5000,
+  });
+  const file = join(project, "test.json");
+  writeFileSync(file, JSON.stringify({ instructions: [{ name: "check" }] }));
+  return { requests, deploy, file, apiUrl };
+}
+
+test("deploy only publishes an explicitly selected IDL after the binary is live", async (t) => {
+  const { requests, deploy, apiUrl } = await deployFixture(t);
+  const { stdout } = await deploy("test.json");
+  assert.deepEqual(requests, ["GET /", "PUT /", "GET /", "PUT /idl"]);
+  assert.ok(stdout.includes(`[Simulate](${apiUrl}/draft/p/${LEASE.program_id}#idl)`));
+  assert.ok(!stdout.includes(LEASE.lease_secret));
+});
+
+test("deploy omits IDL uploads by default and accepts an IDL-only update", async (t) => {
+  const { requests, deploy } = await deployFixture(t, { unchanged: true });
+  assert.doesNotMatch((await deploy()).stdout, /Simulate/);
+  assert.deepEqual(requests, ["GET /"]);
+  assert.match((await deploy("test.json")).stdout, /Simulate/);
+  assert.deepEqual(requests, ["GET /", "GET /", "PUT /idl"]);
+});
+
+test("an IDL refusal reports the live deployment without a simulation link and fails the step", async (t) => {
+  const { deploy } = await deployFixture(t, { rejectIdl: true });
+  await assert.rejects(deploy("test.json"), (err) => {
+    assert.match(err.stderr, /invalid_idl/);
+    assert.match(err.stdout, /IDL upload failed/);
+    assert.doesNotMatch(err.stdout, /Simulate/);
+    return true;
+  });
+});
+
+test("invalid or unrelated JSON stops the deploy without printing the contents", async (t) => {
+  const { requests, deploy, file } = await deployFixture(t);
+  for (const value of ["not-json-sensitive", "[]", '{"other":"sensitive"}']) {
+    writeFileSync(file, value);
+    await assert.rejects(deploy("test.json"), (err) => /idl-path/.test(err.stderr) && !err.stderr.includes("sensitive"));
+  }
+  assert.deepEqual(requests, []);
+});
+
+test("an IDL symlink outside the workspace is never published", async (t) => {
+  const { requests, deploy, file } = await deployFixture(t);
+  symlinkSync("../lease.json", join(dirname(file), "outside.json"));
+  await assert.rejects(deploy("outside.json"), /workspace/);
+  assert.deepEqual(requests, []);
 });
 
 test("upsertPrComment creates new comment, updates existing sticky comment, and degrades gracefully on 403", async () => {

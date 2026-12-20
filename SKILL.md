@@ -17,6 +17,10 @@ Deploy and upgrade Solana sBPF v3 programs on devnet with **0 SOL, no funded CI 
     lease-key: ${{ secrets.DRAFT_PREVIEW_KEY }} # optional: upgrades same ID & reclaims rent on PR close
 ```
 
+For interactive previews, check that the selected Action revision supports `idl-path`. Set it under `with` only when the project wants to publish an IDL. For example, `idl-path: target/idl/my_program.json` selects the file relative to `working-directory`. It must be inside the workspace and at most 512 KiB. Hosted interfaces are public by default.
+
+The Action uploads it after the program is live, including on unchanged builds. A nonempty top-level `instructions` array enables **Simulate** in the PR comment. If the IDL upload fails, the step fails and the program stays deployed.
+
 ## One-command CLI (zero npm dependencies, Node >= 20)
 
 ```sh
@@ -26,12 +30,14 @@ npx github:0sumTX/draft-preview deploy target/deploy/my_program.so --build "carg
 # Host Anchor/Codama IDL publicly with CORS
 npx github:0sumTX/draft-preview idl target/idl/my_program.json
 
-# Fund one devnet test wallet (0.1 SOL) for the deployed lease (shares drip anti-Sybil caps)
+# Request one drip for a deployed lease, subject to Drip limits
 npx github:0sumTX/draft-preview fund-tester <devnet-wallet-address>
 
 # Extend lease (up to 30 days) or close early to reclaim rent
 npx github:0sumTX/draft-preview extend
 npx github:0sumTX/draft-preview close
 ```
+
+The CLI in this checkout retries `428 pow_required` once before expiry. It reports funding only with a `devnet_tx` signature for the requested devnet address and [Drip amount](https://0tx.io/drip/v1/stats). On `delivery_pending`, 0tx retries the transfer. Check the balance before requesting again.
 
 Full HTTP API spec: `https://0tx.io/draft/llms.txt` · `https://0tx.io/draft/openapi.json`.
