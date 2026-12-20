@@ -18,6 +18,10 @@ inputs:
     description: "Optional shell command to compile the program after reserving the program ID (exported as DRAFT_PROGRAM_ID)."
     required: false
     default: ""
+  install-sbf:
+    description: "Install and cache cargo-build-sbf and platform tools v1.56 for the build command on Linux x64."
+    required: false
+    default: "false"
   working-directory:
     description: "Working directory for build-cmd, so-path and idl-path."
     required: false
@@ -95,6 +99,7 @@ runs:
       shell: bash
       env:
         INPUT_MODE: ${{ inputs.mode }}
+        INSTALL_SBF: ${{ inputs.install-sbf }}
         EVENT_ACTION: ${{ github.event.action }}
         PR_NUM: ${{ github.event.pull_request.number }}
       run: |
@@ -106,6 +111,36 @@ runs:
         echo "state-name=0tx-draft-lease-pr-${PR_NUM:-manual}" >> "$GITHUB_OUTPUT"
         echo "lease-file=$RUNNER_TEMP/0tx-draft-lease.json" >> "$GITHUB_OUTPUT"
         echo "enc-file=$RUNNER_TEMP/0tx-draft-lease.enc.json" >> "$GITHUB_OUTPUT"
+        if [[ "$mode" == deploy && "$INSTALL_SBF" == true ]]; then
+          if [[ "$RUNNER_OS/$RUNNER_ARCH" != Linux/X64 ]]; then
+            echo "::error::install-sbf requires Linux x64. Use ubuntu-24.04 or provide your own compiler."
+            exit 1
+          fi
+          echo "sbf-dir=$RUNNER_TEMP/draft-sbf" >> "$GITHUB_OUTPUT"
+        fi
+
+    - name: Cache Solana build tools
+      id: sbf-cache
+      if: steps.ctx.outputs.sbf-dir != ''
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        key: draft-sbf-linux-x64-agave-4.4.2-tools-1.56
+        path: |
+          ${{ steps.ctx.outputs.sbf-dir }}/bin/cargo-build-sbf
+          ${{ steps.ctx.outputs.sbf-dir }}/v1.56/platform-tools
+
+    - name: Install pinned Solana build tools
+      if: steps.ctx.outputs.sbf-dir != '' && steps.sbf-cache.outputs.cache-hit != 'true'
+      shell: bash
+      working-directory: ${{ runner.temp }}
+      run: |
+        mkdir -p draft-sbf/bin draft-sbf/v1.56/platform-tools
+        curl -fsSL --retry 3 https://github.com/anza-xyz/agave/releases/download/v4.4.2/solana-release-x86_64-unknown-linux-gnu.tar.bz2 -o agave.tar.bz2
+        echo '165d29fa81f8a0bce57c647124e38b3e0f1a03fedbb29c2d197df1a780467b1b  agave.tar.bz2' | sha256sum -c -
+        tar -xjf agave.tar.bz2 -C draft-sbf/bin --strip-components=2 solana-release/bin/cargo-build-sbf
+        curl -fsSL --retry 3 https://github.com/anza-xyz/platform-tools/releases/download/v1.56/platform-tools-linux-x86_64.tar.bz2 -o platform-tools.tar.bz2
+        echo 'afdad6e0672942b00d69fc51ebde0d182c9b9ed21e078357fcedb50f921dae2d  platform-tools.tar.bz2' | sha256sum -c -
+        tar -xjf platform-tools.tar.bz2 -C draft-sbf/v1.56/platform-tools
 
     - name: Restore encrypted lease artifact
       if: inputs.lease-key != ''
@@ -189,7 +224,13 @@ runs:
         COMMENT: ${{ inputs.comment }}
         GH_TOKEN: ${{ inputs.github-token }}
         PR_NUMBER: ${{ github.event.pull_request.number }}
-      run: node "${{ github.action_path }}/index.mjs" deploy
+        SBF_DIR: ${{ steps.ctx.outputs.sbf-dir }}
+      run: |
+        if [[ -n "$SBF_DIR" ]]; then
+          export PATH="$SBF_DIR/bin:$PATH"
+          export SOLANA_PLATFORM_TOOLS_DIR="$SBF_DIR"
+        fi
+        node "${{ github.action_path }}/index.mjs" deploy
 
     - name: Scrub temporary lease credentials
       if: always()

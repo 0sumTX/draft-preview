@@ -29,17 +29,11 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Install pinned Solana build tools
-        if: github.event.action != 'closed'
-        run: |
-          curl --fail --silent --show-error --location https://release.anza.xyz/v3.1.14/install -o "$RUNNER_TEMP/agave-install.sh"
-          sh "$RUNNER_TEMP/agave-install.sh"
-          echo "$HOME/.local/share/solana/install/active_release/bin" >> "$GITHUB_PATH"
-
       - name: Deploy or close devnet preview
         uses: ./
         with:
           working-directory: examples/hello
+          install-sbf: true
           build-cmd: cargo build-sbf --tools-version v1.56 --arch v3 -- --locked
           so-path: target/deploy/draft_hello.so
           idl-path: idl.json
