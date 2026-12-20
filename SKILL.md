@@ -20,6 +20,8 @@ Start with the [complete workflow](https://github.com/0sumTX/draft-preview#quick
     lease-key: ${{ secrets.DRAFT_PREVIEW_KEY }} # optional: upgrades same ID & reclaims rent on PR close
 ```
 
+For Anchor, follow the [workspace example](https://github.com/0sumTX/draft-preview#anchor-programs). Use the reserved `DRAFT_PROGRAM_ID` in `declare_id!` and the devnet entry in `Anchor.toml`. Build the crate directly with `cargo build-sbf`, then use `anchor idl build` if the preview needs an interface.
+
 For interactive previews, use v1.2.0 or later. Set `idl-path` under `with` only when the project wants to publish an IDL. For example, `idl-path: target/idl/my_program.json` selects the file relative to `working-directory`. It must be inside the workspace and at most 512 KiB. Hosted interfaces are public by default.
 
 The Action uploads it after the program is live, including on unchanged builds. A nonempty top-level `instructions` array enables **Simulate** in the PR comment. If the IDL upload fails, the step fails and the program stays deployed.

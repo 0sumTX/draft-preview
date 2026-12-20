@@ -57,20 +57,29 @@ Keep `--tools-version v1.56 --arch v3` in the build command. If your workflow al
 
 ## Anchor programs
 
-Use a runner with your project’s Anchor toolchain. Set `declare_id!` and the existing devnet entry in `Anchor.toml` to `$DRAFT_PROGRAM_ID` before building. Adjust `my_prog` to match your project.
+This example builds one crate from the workspace root. Replace `my_prog` with your program name. It sets the literal `declare_id!` and the existing devnet entry in `Anchor.toml`, then calls Cargo directly. This keeps Anchor from replacing the reserved ID or passing a conflicting tools version.
 
 ```yaml
       - uses: 0sumTX/draft-preview@v1
         with:
+          install-sbf: true
           build-cmd: |
             sed -i "s/declare_id!(\".*\")/declare_id!(\"$DRAFT_PROGRAM_ID\")/" programs/my_prog/src/lib.rs
             sed -i "/^\[programs\.devnet\]/,/^\[/s/^my_prog = .*/my_prog = \"$DRAFT_PROGRAM_ID\"/" Anchor.toml
-            anchor build -- --tools-version v1.56 --arch v3
+            grep -Fq "declare_id!(\"$DRAFT_PROGRAM_ID\")" programs/my_prog/src/lib.rs
+            cargo build-sbf --manifest-path programs/my_prog/Cargo.toml --tools-version v1.56 --arch v3
           so-path: target/deploy/my_prog.so
           lease-key: ${{ secrets.DRAFT_PREVIEW_KEY }}
 ```
 
 ## Let reviewers try an instruction
+
+If you use the Anchor example above, install your project's Anchor CLI and append these commands to `build-cmd` to generate the IDL.
+
+```sh
+mkdir -p target/idl
+anchor idl build --program-name my_prog --out target/idl/my_prog.json
+```
 
 In v1.2.0 and later, add this line under `with` to publish the matching interface description (IDL). It is **public by default**, even for a private GitHub repository.
 
