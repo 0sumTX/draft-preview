@@ -162,7 +162,7 @@ runs:
 
     - name: Save encrypted lease artifact
       if: steps.ctx.outputs.mode == 'deploy' && steps.prepare.outputs.created == 'true' && inputs.lease-key != ''
-      uses: actions/upload-artifact@v4
+      uses: actions/upload-artifact@v6
       with:
         name: ${{ steps.ctx.outputs.state-name }}
         path: ${{ steps.ctx.outputs.enc-file }}
