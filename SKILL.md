@@ -17,7 +17,7 @@ Deploy and upgrade Solana sBPF v3 programs on devnet with **0 SOL, no funded CI 
     lease-key: ${{ secrets.DRAFT_PREVIEW_KEY }} # optional: upgrades same ID & reclaims rent on PR close
 ```
 
-For interactive previews, check that the selected Action revision supports `idl-path`. Set it under `with` only when the project wants to publish an IDL. For example, `idl-path: target/idl/my_program.json` selects the file relative to `working-directory`. It must be inside the workspace and at most 512 KiB. Hosted interfaces are public by default.
+For interactive previews, use v1.2.0 or later. Set `idl-path` under `with` only when the project wants to publish an IDL. For example, `idl-path: target/idl/my_program.json` selects the file relative to `working-directory`. It must be inside the workspace and at most 512 KiB. Hosted interfaces are public by default.
 
 The Action uploads it after the program is live, including on unchanged builds. A nonempty top-level `instructions` array enables **Simulate** in the PR comment. If the IDL upload fails, the step fails and the program stays deployed.
 

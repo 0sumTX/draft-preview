@@ -1,0 +1,11 @@
+{
+  "metadata": { "name": "draft_hello", "version": "0.1.0", "spec": "0.1.0" },
+  "instructions": [
+    {
+      "name": "read_byte",
+      "discriminator": [],
+      "accounts": [],
+      "args": [{ "name": "index", "type": "u8" }]
+    }
+  ]
+}

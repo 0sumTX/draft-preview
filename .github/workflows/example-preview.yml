@@ -42,6 +42,7 @@ jobs:
           working-directory: examples/hello
           build-cmd: cargo build-sbf --tools-version v1.56 --arch v3 -- --locked
           so-path: target/deploy/draft_hello.so
+          idl-path: idl.json
           max-bytes: 32768
           pad-to-max-bytes: true
           lease-key: ${{ secrets.DRAFT_PREVIEW_KEY }}

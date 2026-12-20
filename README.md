@@ -1,15 +1,13 @@
-# 0tx draft · Solana Devnet PR Preview Action
+# Solana devnet previews for pull requests
 
-Drop-in GitHub Action that gives every Solana pull request a live devnet program preview with **0 SOL, no funded CI wallet, no RPC key, and no 0tx account**:
+Open a pull request and get a live Solana program in a GitHub comment. Draft covers the rent. Reviewers can try supported instructions in the browser without a wallet.
 
-- Reserves a devnet Program ID from [0tx.io/draft](https://0tx.io/draft) (pooled rent, automatically reclaimed on close or expiry).
-- Exports `DRAFT_PROGRAM_ID` and runs your `build-cmd` (native `cargo build-sbf` or Anchor).
-- Uploads the compiled sBPF v3 `.so` binary and waits for devnet confirmation.
-- Optionally publishes the program’s interface so reviewers can simulate instructions without a wallet.
-- Posts and updates a single sticky PR comment (`<!-- 0tx-draft-preview -->`) with the Program ID, Solana Explorer link, deploy/upgrade transaction, binary hash, and lease expiry.
-- On subsequent pushes (when `lease-key` is set), upgrades the **same** Program ID in place. On PR close/merge, tears down the lease and reports the devnet SOL reclaimed.
+[Try the high score demo](https://github.com/0sumTX/draft-preview-demo/pull/2) · [Add the workflow](#quick-start-copy-into-githubworkflowsdraft-previewyml)
 
-Zero npm dependencies—runs directly on Node 20/24 shipped with GitHub runners.
+The Action runs your build with `DRAFT_PROGRAM_ID`, deploys the sBPF v3 binary and updates one PR comment. No funded CI wallet, RPC key or 0tx account required.
+
+- Set `idl-path` to publish an interface and let reviewers simulate supported instructions.
+- Set `lease-key` to keep the same program ID across pushes and reclaim rent when the PR closes. Without it, each run gets a fresh preview that expires automatically.
 
 ## Quick start (copy into `.github/workflows/draft-preview.yml`)
 
@@ -72,7 +70,7 @@ Use a runner with your project’s Anchor toolchain. Set `declare_id!` and the e
 
 ## Let reviewers try an instruction
 
-If your Action revision includes `idl-path`, add this line under `with` to publish the matching interface description (IDL). It is **public by default**, even for a private GitHub repository.
+In v1.2.0 and later, add this line under `with` to publish the matching interface description (IDL). It is **public by default**, even for a private GitHub repository.
 
 ```yaml
 idl-path: target/idl/my_prog.json
@@ -138,6 +136,8 @@ These checks compare local bytes with service-reported hashes; they do not estab
 npx skills add 0sumTX/draft-preview
 ```
 
-## Live example
+## Examples
+
+In [PR #2](https://github.com/0sumTX/draft-preview-demo/pull/2), choose **Simulate** and open **Simulate on Devnet** under `check_score`. Run with `42` and then `43`. Only the second score should beat the record. Check the comment for the current lease expiry.
 
 See [0sumTX/draft-preview-demo](https://github.com/0sumTX/draft-preview-demo) ([PR #1](https://github.com/0sumTX/draft-preview-demo/pull/1)) for a verified end-to-end run of `0sumTX/draft-preview@v1` deploying, upgrading in place on the same Program ID, and reclaiming `0.084823075` devnet SOL on PR close.

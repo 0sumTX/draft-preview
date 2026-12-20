@@ -1,6 +1,6 @@
 {
   "name": "draft-preview",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "Zero-dependency CLI and GitHub Action for 0-SOL Solana devnet program deploys via 0tx.io/draft",
   "type": "module",
   "license": "MIT",
