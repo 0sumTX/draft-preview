@@ -1,8 +1,11 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { appendFileSync, existsSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
-import { isAbsolute, resolve, sep } from "node:path";
+import { appendFileSync, existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve, sep } from "node:path";
+import { fileURLToPath } from "node:url";
 import {
+  checkBinaryHash,
   closeLease,
   decryptLease,
   encryptLease,
@@ -128,9 +131,25 @@ async function main() {
   const encFile = envStr("LEASE_ENC_FILE");
   const leaseKey = envStr("LEASE_KEY");
   const maxBytes = envOptionalInt("MAX_BYTES");
+  const expectedSha256 = envStr("EXPECTED_SHA256") || undefined;
+  const workDir = resolve(envStr("WORKING_DIRECTORY", "."));
+  const buildCmd = envStr("BUILD_CMD");
+  const check = envStr("LITESVM_CHECK", "off");
+  if (command !== "close") assert(["off", "warn", "strict"].includes(check), "litesvm-check must be off, warn or strict");
+  const input = envStr("SO_PATH");
+  const checkPrebuilt = command === "prepare" && expectedSha256 && !buildCmd;
+  if (command === "deploy" || checkPrebuilt) assert(input, "so-path input is required for deploy");
+
+  function readBinary() {
+    const file = resolve(workDir, input);
+    assert(existsSync(file), `Compiled .so binary not found at ${file}`);
+    return padBinary(readFileSync(file), { maxBytes, padToMaxBytes: envBool("PAD_TO_MAX_BYTES") });
+  }
 
   if (command === "prepare") {
     assert(leaseFile, "LEASE_FILE is required");
+    // A source build may require the reserved ID. Prebuilt files can be checked first.
+    if (checkPrebuilt) checkBinaryHash(readBinary(), expectedSha256);
     const existing = readExistingLease(leaseFile, encFile, leaseKey);
     const { lease, created } = await prepareLease({ apiUrl, existingLease: existing, maxBytes });
     maskSecret(lease.lease_secret);
@@ -178,17 +197,12 @@ async function main() {
   const lease = readExistingLease(leaseFile, encFile, leaseKey);
   assert(lease, "Run prepare before deploy");
 
-  const soPathInput = envStr("SO_PATH");
-  assert(soPathInput, "so-path input is required for deploy");
-
-  const workDir = resolve(envStr("WORKING_DIRECTORY", "."));
-  const buildCmd = envStr("BUILD_CMD");
+  const buildEnv = { ...process.env, DRAFT_PROGRAM_ID: lease.program_id };
+  for (const secretKey of ["GH_TOKEN", "GITHUB_TOKEN", "LEASE_KEY", "LEASE_FILE", "LEASE_ENC_FILE"]) {
+    delete buildEnv[secretKey];
+  }
   if (buildCmd) {
     console.log(`Building program for DRAFT_PROGRAM_ID=${lease.program_id}...`);
-    const buildEnv = { ...process.env, DRAFT_PROGRAM_ID: lease.program_id };
-    for (const secretKey of ["GH_TOKEN", "GITHUB_TOKEN", "LEASE_KEY", "LEASE_FILE", "LEASE_ENC_FILE"]) {
-      delete buildEnv[secretKey];
-    }
     const child = spawnSync("bash", ["-euo", "pipefail", "-c", buildCmd], {
       cwd: workDir,
       stdio: "inherit",
@@ -199,17 +213,41 @@ async function main() {
     }
   }
 
-  const soPath = isAbsolute(soPathInput) ? soPathInput : resolve(workDir, soPathInput);
-  assert(existsSync(soPath), `Compiled .so binary not found at ${soPath}`);
-
-  const binary = padBinary(readFileSync(soPath), {
-    maxBytes,
-    padToMaxBytes: envBool("PAD_TO_MAX_BYTES", false),
-  });
-
   const idlPath = envStr("IDL_PATH");
+  const binary = readBinary();
+  let testReceipt = null;
+  if (check !== "off") {
+    if (expectedSha256) checkBinaryHash(binary, expectedSha256);
+    const receiptTmpDir = mkdtempSync(join(tmpdir(), "draft-receipt-"));
+    try {
+      const receiptOut = envStr("LITESVM_RECEIPT_PATH")
+        ? resolve(workDir, envStr("LITESVM_RECEIPT_PATH"))
+        : join(receiptTmpDir, "receipt.json");
+      const args = [
+        fileURLToPath(new URL("./litesvm.mjs", import.meta.url)),
+        "--so",
+        resolve(workDir, input),
+        "--receipt",
+        receiptOut,
+      ];
+      if (idlPath) args.push("--idl", resolve(workDir, idlPath));
+      const basePath = envStr("LITESVM_BASE_RECEIPT");
+      if (basePath) args.push("--base", resolve(workDir, basePath));
+      if (check === "strict") args.push("--strict");
+      const child = spawnSync(process.execPath, args, { cwd: workDir, stdio: "inherit", env: buildEnv });
+      if (existsSync(receiptOut)) {
+        testReceipt = JSON.parse(readFileSync(receiptOut, "utf8"));
+      }
+      if (child.status === 2) throw Error("LiteSVM check found confirmed test-integrity issues. Upload stopped.");
+      if (child.status !== 0) throw Error("LiteSVM check could not complete. Upload stopped.");
+      assert(binary.equals(readBinary()), "Program changed during the LiteSVM check. Upload stopped.");
+    } finally {
+      rmSync(receiptTmpDir, { recursive: true, force: true });
+    }
+  }
+
   const idl = idlPath ? readIdl(workDir, idlPath) : null;
-  const uploaded = await uploadAndWait({ apiUrl, lease, binary, expectedSha256: envStr("EXPECTED_SHA256") || undefined });
+  const uploaded = await uploadAndWait({ apiUrl, lease, binary, expectedSha256 });
   console.log(`Upload integrity: ${uploaded.uploadVerification}`);
   let idlError;
   if (idl) {
@@ -225,13 +263,15 @@ async function main() {
   const deployTxUrl = uploaded.status.last_deploy_explorer ?? "";
   const deployKind = uploaded.status.last_deploy_kind ?? "deploy";
 
+  const previewUrl = uploaded.status.preview_url ?? `${apiUrl.replace(/\/+$/, "")}/draft/p/${lease.program_id}`;
   const comment = formatComment({
     kind: "deployed",
     changed: uploaded.changed,
     deployKind,
     programId: lease.program_id,
     explorer,
-    previewUrl: uploaded.status.preview_url ?? `${apiUrl.replace(/\/+$/, "")}/draft/p/${lease.program_id}`,
+    previewUrl,
+    expectedHashMatched: Boolean(expectedSha256),
     canSimulate: !idlError && Array.isArray(idl?.instructions) && idl.instructions.length > 0,
     idlFailed: Boolean(idlError),
     rentFrontedSol: uploaded.status.rent_fronted_sol ?? null,
@@ -240,6 +280,7 @@ async function main() {
     commitSha: envStr("GITHUB_SHA"),
     binaryBytes: uploaded.binaryBytes,
     binarySha256: uploaded.binarySha256,
+    testReceipt,
     leaseId: lease.id,
     expiresAt: lease.expires_at,
     persistent: Boolean(leaseKey),
@@ -251,10 +292,12 @@ async function main() {
     "lease-id": lease.id,
     "program-id": lease.program_id,
     "explorer-url": explorer,
+    "preview-url": previewUrl,
     "deploy-tx-url": deployTxUrl,
     "deploy-kind": uploaded.changed ? deployKind : "unchanged",
     "binary-sha256": uploaded.binarySha256,
     "upload-verification": uploaded.uploadVerification,
+    "litesvm-status": testReceipt?.summary?.status ?? "",
     "expires-at": lease.expires_at,
     status: uploaded.status.status,
   });

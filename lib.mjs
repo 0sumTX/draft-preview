@@ -127,6 +127,15 @@ export function padBinary(compiled, { maxBytes, padToMaxBytes = false } = {}) {
   return compiled;
 }
 
+export function checkBinaryHash(payload, expectedSha256) {
+  const hash = createHash("sha256").update(payload).digest("hex");
+  if (expectedSha256 !== undefined) {
+    assert(typeof expectedSha256 === "string" && /^[a-fA-F0-9]{64}$/.test(expectedSha256), "Invalid expected build SHA-256");
+    assert.equal(hash, expectedSha256.toLowerCase(), "Upload bytes do not match expected build SHA-256");
+  }
+  return hash;
+}
+
 export async function uploadAndWait({
   apiUrl = "https://0tx.io",
   lease,
@@ -141,11 +150,7 @@ export async function uploadAndWait({
   const url = `${programsBase(apiUrl)}/${valid.id}`;
   // Snapshot the final payload (including optional padding) before any await.
   const payload = Buffer.from(binary);
-  const hash = createHash("sha256").update(payload).digest("hex");
-  if (expectedSha256 !== undefined) {
-    assert(typeof expectedSha256 === "string" && /^[a-fA-F0-9]{64}$/.test(expectedSha256), "Invalid expected build SHA-256");
-    assert.equal(hash, expectedSha256.toLowerCase(), "Upload bytes do not match expected build SHA-256");
-  }
+  const hash = checkBinaryHash(payload, expectedSha256);
 
   let current = await poll(
     "previous upload",
@@ -347,6 +352,24 @@ export function formatComment(report) {
     ? "Persistent PR lease (upgrades in place, reclaims rent on close)"
     : "Ephemeral lease (set `lease-key` for sticky in-place upgrades)";
   const extraRows = [];
+  if (report.expectedHashMatched) extraRows.push("| **Build check** | Matched expected SHA-256 |");
+  if (report.testReceipt?.summary) {
+    const r = report.testReceipt;
+    const b = r.binary_check;
+    const bits = [];
+    if (b?.status === "loaded_and_invoked") {
+      bits.push(`Binary loaded & invoked (${b.invoked_tx_count} tx)`);
+    } else if (b?.status === "loaded_not_invoked") {
+      bits.push("Binary loaded only (0 tx invoked)");
+    } else if (b?.status === "not_loaded") {
+      bits.push("Deploy binary not loaded in tests");
+    }
+    if (r.tests) bits.push(`${r.tests.passed} passed`);
+    if (r.summary.confirmed_count) bits.push(`${r.summary.confirmed_count} confirmed issue${r.summary.confirmed_count === 1 ? "" : "s"}`);
+    else if (r.summary.observation_count) bits.push(`${r.summary.observation_count} observation${r.summary.observation_count === 1 ? "" : "s"}`);
+    else bits.push("no issues observed");
+    extraRows.push(`| **Tests** | ${bits.join(" · ")} |`);
+  }
   if (report.previewUrl) {
     const simulate = report.canSimulate ? ` · [Simulate](${report.previewUrl}#idl)` : "";
     extraRows.push(`| **Preview** | [Open preview](${report.previewUrl})${simulate} |`);
@@ -385,6 +408,9 @@ export async function upsertPrComment({
   prNumber,
   token,
   body,
+  marker = COMMENT_MARKER,
+  author,
+  createIfMissing = true,
   fetchImpl = fetch,
 }) {
   if (!repo || !prNumber || !token) return { ok: false, reason: "missing_context" };
@@ -403,7 +429,8 @@ export async function upsertPrComment({
     if (res.status === 403 || res.status === 404) return { ok: false, reason: "missing_permission", status: res.status };
     if (!res.ok) throw new Error(`GitHub comments list failed (${res.status})`);
     const list = await res.json();
-    const match = list.find((c) => typeof c.body === "string" && c.body.includes(COMMENT_MARKER));
+    const match = list.find((c) => (!author || c.user?.login === author)
+      && typeof c.body === "string" && c.body.startsWith(marker));
     if (match) {
       existingId = match.id;
       break;
@@ -411,6 +438,7 @@ export async function upsertPrComment({
     if (list.length < 100) break;
   }
 
+  if (!existingId && !createIfMissing) return { ok: true, action: "skipped" };
   const target = existingId
     ? `${base}/repos/${repo}/issues/comments/${existingId}`
     : `${base}/repos/${repo}/issues/${prNumber}/comments`;

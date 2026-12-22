@@ -1,9 +1,9 @@
 name: "Deploy Solana Devnet Preview"
 author: "0tx"
-description: "Deploy and upgrade Solana programs to devnet with 0 SOL via 0tx.io/draft, sticky PR comments, and auto rent reclaim."
+description: "Deploy and upgrade Solana programs to devnet with 0 SOL via 0tx.io/draft, sticky PR comments, and LiteSVM execution receipts."
 branding:
   icon: "upload-cloud"
-  color: "green"
+  color: "black"
 
 inputs:
   so-path:
@@ -16,6 +16,18 @@ inputs:
     default: ""
   build-cmd:
     description: "Optional shell command to compile the program after reserving the program ID (exported as DRAFT_PROGRAM_ID)."
+    required: false
+    default: ""
+  litesvm-check:
+    description: "Run locked Rust tests with LiteSVM (0.11–0.18+) before upload. Use warn or strict to emit an execution + binary receipt and block confirmed issues."
+    required: false
+    default: "off"
+  litesvm-receipt:
+    description: "Optional path (relative to working-directory) to write the machine-readable JSON receipt (0tx.litesvm.receipt.v1)."
+    required: false
+    default: ""
+  litesvm-base:
+    description: "Optional path to a baseline receipt JSON for PR regression comparison."
     required: false
     default: ""
   install-sbf:
@@ -69,6 +81,9 @@ outputs:
   explorer-url:
     description: "Solana Explorer URL for the devnet program."
     value: ${{ steps.deploy.outputs.explorer-url }}
+  preview-url:
+    description: "Draft devnet preview page for the deployed or unchanged program."
+    value: ${{ steps.deploy.outputs.preview-url }}
   deploy-tx-url:
     description: "Solana Explorer URL for the latest deploy or upgrade transaction."
     value: ${{ steps.deploy.outputs.deploy-tx-url }}
@@ -81,6 +96,9 @@ outputs:
   upload-verification:
     description: "server-verified, status-only, or unchanged-status-only."
     value: ${{ steps.deploy.outputs.upload-verification }}
+  litesvm-status:
+    description: "clean, observations, confirmed_issues, or empty when litesvm-check is off."
+    value: ${{ steps.deploy.outputs.litesvm-status }}
   expires-at:
     description: "ISO-8601 lease expiry timestamp."
     value: ${{ steps.deploy.outputs.expires-at || steps.prepare.outputs.expires-at }}
@@ -193,6 +211,12 @@ runs:
         LEASE_ENC_FILE: ${{ steps.ctx.outputs.enc-file }}
         LEASE_KEY: ${{ inputs.lease-key }}
         MAX_BYTES: ${{ inputs.max-bytes }}
+        WORKING_DIRECTORY: ${{ inputs.working-directory }}
+        BUILD_CMD: ${{ inputs.build-cmd }}
+        LITESVM_CHECK: ${{ inputs.litesvm-check }}
+        SO_PATH: ${{ inputs.so-path }}
+        PAD_TO_MAX_BYTES: ${{ inputs.pad-to-max-bytes }}
+        EXPECTED_SHA256: ${{ inputs.expected-sha256 }}
       run: node "${{ github.action_path }}/index.mjs" prepare
 
     - name: Save encrypted lease artifact
@@ -216,6 +240,9 @@ runs:
         LEASE_KEY: ${{ inputs.lease-key }}
         WORKING_DIRECTORY: ${{ inputs.working-directory }}
         BUILD_CMD: ${{ inputs.build-cmd }}
+        LITESVM_CHECK: ${{ inputs.litesvm-check }}
+        LITESVM_RECEIPT_PATH: ${{ inputs.litesvm-receipt }}
+        LITESVM_BASE_RECEIPT: ${{ inputs.litesvm-base }}
         SO_PATH: ${{ inputs.so-path }}
         IDL_PATH: ${{ inputs.idl-path }}
         MAX_BYTES: ${{ inputs.max-bytes }}

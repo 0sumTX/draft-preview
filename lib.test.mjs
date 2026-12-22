@@ -10,6 +10,14 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import {
+  acceptsAnyError,
+  auditCargoManifest,
+  buildReceipt,
+  formatReceiptMarkdown,
+  instrumentLiteSvmSource,
+  readObservations,
+} from "./litesvm.mjs";
+import {
   COMMENT_MARKER,
   closeLease,
   decryptLease,
@@ -34,6 +42,369 @@ const jsonRes = (body, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
 
 const noSleep = async () => {};
+
+test("a duplicate matters when the next assertion accepts any error from that call", () => {
+  const send = "        let result = svm.send_transaction(tx2);";
+  const source = assertion => send + "\n    " + assertion;
+  assert.ok(acceptsAnyError(source('assert!(result.is_err(), "reject");'), 1, 26));
+  assert.ok(acceptsAnyError("assert!(svm.send_transaction(tx).is_err());", 1, 13));
+  assert.ok(!acceptsAnyError(source("assert!(another.is_err());"), 1, 26));
+  assert.ok(!acceptsAnyError(source("assert_eq!(result.unwrap_err().err, TransactionError::AlreadyProcessed);"), 1, 26));
+  assert.ok(!acceptsAnyError(source("let result = another(); assert!(result.is_err());"), 1, 26));
+});
+
+test("only a runtime duplicate with a broad assertion becomes a finding", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "draft-trace-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  writeFileSync(join(dir, "cases.rs"), "let res = svm.send_transaction(tx);\nassert!(res.is_err());");
+  const duplicate = "duplicate\tchecks::deposit\tcases.rs\t1\t15\n";
+  assert.equal(readObservations("observed\n", dir).findings.length, 0);
+  const report = readObservations("observed\n" + duplicate + duplicate, dir);
+  assert.equal(report.findings.length, 1);
+  assert.equal(report.findings[0].line, 1);
+  assert.equal(report.duplicates, 2);
+  assert.throws(() => readObservations("", dir), /No LiteSVM/);
+  assert.throws(() => readObservations("observed\nbad\n", dir), /Invalid/);
+});
+
+test("distinguishes loaded, invoked, and uninvoked deploy binaries without false confidence", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "draft-bin-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const sha = "a".repeat(64);
+  const other = "b".repeat(64);
+  const prog = "Prog111111111111111111111111111111111111111";
+
+  const notLoaded = readObservations(
+    `observed\nprogram\tt1\t${prog}\t${other}\t1024\ntx\tt1\tok\t1\t\t\t${prog}\tt.rs\t1\t1\n`,
+    dir,
+    { soSha256: sha, soLabel: "target/deploy/app.so" },
+  );
+  assert.equal(notLoaded.binary_check.status, "not_loaded");
+  assert.equal(notLoaded.all_findings[0].kind, "binary_not_loaded");
+  assert.equal(notLoaded.all_findings[0].confidence, "confirmed");
+
+  const loadedOnly = readObservations(
+    `observed\nprogram\tt1\t${prog}\t${sha}\t1024\ntx\tt1\tok\t1\t\t\tOther111\tt.rs\t1\t1\n`,
+    dir,
+    { soSha256: sha, soLabel: "target/deploy/app.so" },
+  );
+  assert.equal(loadedOnly.binary_check.status, "loaded_not_invoked");
+  assert.equal(loadedOnly.programs[0].loaded, true);
+  assert.equal(loadedOnly.programs[0].invoked, false);
+  assert.equal(loadedOnly.all_findings[0].kind, "binary_not_invoked");
+  assert.equal(loadedOnly.all_findings[0].confidence, "confirmed");
+
+  const invoked = readObservations(
+    `observed\nprogram\tt1\t${prog}\t${sha}\t1024\ntx\tt1\tok\t1\t\t\t${prog}\tt.rs\t1\t1\ntx\tt2\terr\t1\tInstructionError(0, Custom(1))\t${prog}\t${prog}\tt.rs\t2\t1\n`,
+    dir,
+    { soSha256: sha, soLabel: "target/deploy/app.so" },
+  );
+  assert.equal(invoked.binary_check.status, "loaded_and_invoked");
+  assert.equal(invoked.binary_check.invoked_tx_count, 2);
+  assert.equal(invoked.binary_check.succeeded_tx_count, 1);
+  assert.equal(invoked.binary_check.failed_tx_count, 1);
+  assert.equal(invoked.all_findings.length, 0);
+});
+
+test("treats broad is_err() program errors as observations with decoded error names, never false alarms", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "draft-broad-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  writeFileSync(
+    join(dir, "error.rs"),
+    "pub enum ABLError {\n  InvalidWalletEntry = 4111,\n  AccountAllowed = 4113,\n}\n",
+  );
+  writeFileSync(
+    join(dir, "allow_list_test.rs"),
+    [
+      "mod freeze {",
+      "  async fn wrong_addr_fails() {",
+      "    let res = ctx.freeze_permissionless().await;",
+      "    assert!(res.is_err());",
+      "  }",
+      "  async fn typed_check_fails() {",
+      "    let res = ctx.freeze_permissionless().await;",
+      "    assert_eq!(res.unwrap_err().err, InstructionError(0, Custom(4111)));",
+      "  }",
+      "}",
+    ].join("\n"),
+  );
+  const prog = "Gate111111111111111111111111111111111111111";
+  const events = [
+    "observed",
+    `tx\tfreeze::wrong_addr_fails\terr\t1\tInstructionError(0, Custom(4113))\t${prog}\t${prog}\thelper.rs\t50\t9`,
+    `tx\tfreeze::typed_check_fails\terr\t1\tInstructionError(0, Custom(4111))\t${prog}\t${prog}\thelper.rs\t50\t9`,
+  ].join("\n") + "\n";
+
+  const obs = readObservations(events, dir);
+  const receipt = buildReceipt(obs, null, { litesvmVersion: "0.11.0" });
+  assert.equal(receipt.summary.status, "observations");
+  assert.equal(receipt.summary.confirmed_count, 0);
+  assert.equal(receipt.summary.blocking_count, 0);
+  assert.equal(receipt.summary.observation_count, 1);
+  assert.equal(receipt.findings[0].kind, "broad_error_assertion");
+  assert.equal(receipt.findings[0].confidence, "observation");
+  assert.equal(receipt.findings[0].file, "allow_list_test.rs");
+  assert.equal(receipt.findings[0].line, 4);
+  assert.match(receipt.findings[0].observed, /ABLError::AccountAllowed/);
+
+  const md = formatReceiptMarkdown(receipt, dir, true);
+  assert.match(md, /^### ℹ️ /);
+  assert.doesNotMatch(md, /Strict check failed/);
+  assert.match(md, /ABLError::AccountAllowed/);
+});
+
+test("confirms pre-program rejections behind broad assertions and stays silent on intentional replay checks", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "draft-preprog-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  writeFileSync(
+    join(dir, "tests.rs"),
+    [
+      "fn accidental_replay() {",
+      "  let res = svm.send_transaction(tx);",
+      "  assert!(res.is_err());",
+      "}",
+      "fn intentional_replay() {",
+      "  let err = ctx.send_expect_error();",
+      "  assert!(matches!(err, TransactionError::AlreadyProcessed));",
+      "}",
+    ].join("\n"),
+  );
+  const events = [
+    "observed",
+    "tx\taccidental_replay\terr\t0\tAlreadyProcessed\t\t\ttests.rs\t2\t17",
+    "tx\tintentional_replay\terr\t0\tAlreadyProcessed\t\t\thelper.rs\t10\t5",
+  ].join("\n") + "\n";
+  const receipt = buildReceipt(readObservations(events, dir), null);
+  assert.equal(receipt.summary.confirmed_count, 1);
+  assert.equal(receipt.summary.blocking_count, 1);
+  assert.equal(receipt.findings[0].test, "accidental_replay");
+  assert.equal(receipt.findings[0].kind, "pre_program_rejection");
+  assert.equal(receipt.findings[0].confidence, "confirmed");
+});
+
+test("confirms CPI signer leaks in downgrade tests while treating normal CPI signers as observations", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "draft-cpi-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const hook = "Hook111111111111111111111111111111111111111";
+  const sys = "11111111111111111111111111111111";
+  const sha = "c".repeat(64);
+  const events = [
+    "observed",
+    `program\tt\t${hook}\t${sha}\t2048`,
+    `tx\ttest_deposit_with_hook_extra_signer_is_downgraded\tok\t1\t\t\t${hook}\tt.rs\t1\t1`,
+    // Builtin System Program CPI with signer must never trigger any finding.
+    `cpi\ttest_normal_flow\t${hook}\t${sys}\t2\t1\t2`,
+    // Self-CPI (e.g., Anchor/Pinocchio event-authority emission) must never trigger a finding.
+    `cpi\ttest_deposit_with_hook_extra_signer_is_downgraded\t${hook}\t${hook}\t2\t1\t0`,
+    // Clean downgrade test with 0 signers produces zero findings.
+    `cpi\ttest_clean_signer_is_downgraded\tEscrow111\t${hook}\t2\t0\t0`,
+    // Mutated downgrade test forwarding signers produces a confirmed issue.
+    `cpi\ttest_deposit_with_hook_extra_signer_is_downgraded\tEscrow111\t${hook}\t2\t2\t4`,
+    // Non-downgrade test forwarding signers to a user program is an observation only.
+    `cpi\ttest_companion_delegate\tEscrow111\t${hook}\t2\t1\t1`,
+  ].join("\n") + "\n";
+  const receipt = buildReceipt(readObservations(events, dir), null);
+  assert.equal(receipt.summary.confirmed_count, 1);
+  assert.equal(receipt.summary.observation_count, 1);
+  const leak = receipt.findings.find((f) => f.kind === "cpi_privilege_leak");
+  assert.equal(leak.confidence, "confirmed");
+  assert.equal(leak.test, "test_deposit_with_hook_extra_signer_is_downgraded");
+  const obs = receipt.findings.find((f) => f.kind === "cpi_signer_forwarded");
+  assert.equal(obs.confidence, "observation");
+  assert.equal(obs.test, "test_companion_delegate");
+});
+
+test("reports skipped feature-gated Cargo test targets as observations and stays silent on intentionally filtered runs", () => {
+  const metadata = {
+    workspace_members: ["pkg-int"],
+    packages: [
+      {
+        id: "pkg-int",
+        name: "paykit-integration-tests",
+        targets: [
+          { name: "tx_v1_litesvm", kind: ["test"], "required-features": [] },
+          { name: "settlement_onchain", kind: ["test"], "required-features": ["testkit"] },
+          { name: "confidential_integration", kind: ["test"], "required-features": ["confidential", "worker"] },
+        ],
+      },
+    ],
+  };
+  const cargoOutput = [
+    "     Running tests/tx_v1_litesvm.rs (target/debug/deps/tx_v1_litesvm-abcdef123456)",
+    "test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.10s",
+  ].join("\n");
+
+  // Unfiltered workspace/package run flags skipped feature-gated targets as observations.
+  const full = auditCargoManifest(metadata, cargoOutput, ["-p", "paykit-integration-tests"]);
+  assert.equal(full.declared_test_targets, 3);
+  assert.equal(full.executed_test_targets, 1);
+  assert.deepEqual(full.skipped_targets.map((t) => t.name), ["settlement_onchain", "confidential_integration"]);
+  const receipt = buildReceipt(null, full);
+  assert.equal(receipt.summary.confirmed_count, 0);
+  assert.equal(receipt.summary.observation_count, 2);
+
+  // Explicitly filtered `--test tx_v1_litesvm` produces zero skipped targets (no false alarm).
+  const filtered = auditCargoManifest(metadata, cargoOutput, ["-p", "paykit-integration-tests", "--test", "tx_v1_litesvm"]);
+  assert.equal(filtered.declared_test_targets, 1);
+  assert.equal(filtered.executed_test_targets, 1);
+  assert.equal(filtered.skipped_targets.length, 0);
+
+  // ANSI-colored Cargo output (CARGO_TERM_COLOR=always in GitHub Actions) still matches executed targets.
+  const colored = "\x1b[1m\x1b[32m     Running\x1b[0m tests/tx_v1_litesvm.rs (target/debug/deps/tx_v1_litesvm-abcdef123456)\ntest result: \x1b[32mok\x1b[0m. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.10s\n";
+  const fromAnsi = auditCargoManifest(metadata, colored, ["-p", "paykit-integration-tests", "--test", "tx_v1_litesvm"]);
+  assert.equal(fromAnsi.executed_test_targets, 1);
+  assert.equal(fromAnsi.passed, 2);
+});
+
+test("prioritizes introduced regressions and resolved fixes over existing baseline findings", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "draft-diff-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const hook = "Hook111111111111111111111111111111111111111";
+  const base = buildReceipt(
+    {
+      duplicates: 0,
+      total_tx: 2,
+      failed_tx: 1,
+      pre_program_rejections: 0,
+      programs: [],
+      binary_check: null,
+      failures: [{ test: "t_refusal", error: "InstructionError(0, Custom(4111))", reached_program: true, file: "t.rs", line: 10 }],
+      cpi_privileges: [{ test: "t_hook", callee: hook, max_signers: 0, max_writables: 0 }],
+      findings: [],
+      all_findings: [
+        {
+          id: "broad_error_assertion:t_old:t.rs:5:Custom(1)",
+          kind: "broad_error_assertion",
+          confidence: "observation",
+          regression: "baseline",
+          test: "t_old",
+          file: "t.rs",
+          line: 5,
+          observed: "Custom(1)",
+          expected_hint: "Specific error",
+          suggested_fix: "Check code",
+          message: "existing observation",
+        },
+      ],
+    },
+    { declared_test_targets: 2, executed_test_targets: 2, passed: 5, failed: 0, ignored: 0, filtered_out: 0, skipped_targets: [] },
+  );
+
+  // Head keeps the existing observation and introduces refusal drift + CPI escalation + skipped target.
+  const head = buildReceipt(
+    {
+      duplicates: 0,
+      total_tx: 2,
+      failed_tx: 1,
+      pre_program_rejections: 0,
+      programs: [],
+      binary_check: null,
+      failures: [{ test: "t_refusal", error: "InstructionError(0, Custom(4113))", reached_program: true, file: "t.rs", line: 10 }],
+      cpi_privileges: [{ test: "t_hook", callee: hook, max_signers: 2, max_writables: 4 }],
+      findings: [],
+      all_findings: [...base.findings],
+    },
+    {
+      declared_test_targets: 2,
+      executed_test_targets: 1,
+      passed: 4,
+      failed: 0,
+      ignored: 1,
+      filtered_out: 0,
+      skipped_targets: [{ package: "pkg", name: "onchain", required_features: ["testkit"] }],
+    },
+    { baseReceipt: base },
+  );
+
+  assert.equal(head.summary.status, "confirmed_issues");
+  assert.equal(head.summary.blocking_count, 4); // refusal_drift + cpi_privilege_escalation + skipped + ignored
+  assert.equal(head.summary.existing_count, 1);
+  assert.equal(head.findings.find((f) => f.id.startsWith("broad_error_assertion:")).regression, "existing");
+
+  const md = formatReceiptMarkdown(head, dir, true);
+  assert.match(md, /^### ⚠️ This PR /);
+  assert.match(md, /<details>[\s\S]*Existing on baseline[\s\S]*existing observation/);
+
+  // A PR that fixes a prior confirmed issue reports a clean win with zero blocking findings.
+  const baseWithBug = buildReceipt(
+    {
+      duplicates: 1, total_tx: 1, failed_tx: 1, pre_program_rejections: 1, programs: [], binary_check: null,
+      failures: [], cpi_privileges: [], findings: [],
+      all_findings: [{
+        id: "pre_program_rejection:t_dup:t.rs:9:AlreadyProcessed",
+        kind: "pre_program_rejection", confidence: "confirmed", regression: "baseline",
+        test: "t_dup", file: "t.rs", line: 9, observed: "AlreadyProcessed", expected_hint: null,
+        suggested_fix: "Refresh blockhash", message: "t_dup returned AlreadyProcessed before program ran.",
+      }],
+    },
+    null,
+  );
+  const fixedHead = buildReceipt(
+    { duplicates: 0, total_tx: 1, failed_tx: 0, pre_program_rejections: 0, programs: [], binary_check: null, failures: [], cpi_privileges: [], findings: [], all_findings: [] },
+    null,
+    { baseReceipt: baseWithBug },
+  );
+  assert.equal(fixedHead.summary.blocking_count, 0);
+  assert.equal(fixedHead.summary.fixed_count, 1);
+  assert.match(formatReceiptMarkdown(fixedHead, dir, true), /^### ✅ This PR resolved a prior test-integrity finding/);
+});
+
+test("patches LiteSVM source anchors cleanly and fails closed on missing anchors", () => {
+  const sample = [
+    "impl LiteSVM {",
+    "    fn add_program_internal<const PREVERIFIED: bool>(&mut self) {",
+    "        let program_id = program_id.into();",
+    "    }",
+    "    pub fn send_transaction(&mut self, tx: Tx) {",
+    "        if let Err(tx_err) = tx_result {}",
+    "    }",
+    "    fn exec(&mut self) {",
+    "        let inner_instructions = inner_instructions_list_from_instruction_trace(&ctx);",
+    "    }",
+    "}",
+  ].join("\n");
+  const patched = instrumentLiteSvmSource(sample);
+  assert.match(patched, /#\[track_caller\]\n    pub fn send_transaction/);
+  assert.match(patched, /crate::__draft_observe::program\(&program_id, program_bytes\)/);
+  assert.match(patched, /crate::__draft_observe::tx\(__caller/);
+  assert.match(patched, /is_instruction_account_signer/);
+  assert.match(patched, /mod __draft_observe/);
+  assert.throws(() => instrumentLiteSvmSource("fn unrelated() {}"), /Unsupported LiteSVM source/);
+});
+
+test("formatComment reports honest observed test receipt state", () => {
+  const md = formatComment({
+    kind: "deployed",
+    changed: true,
+    deployKind: "deploy",
+    programId: LEASE.program_id,
+    explorer: `https://explorer.solana.com/address/${LEASE.program_id}?cluster=devnet`,
+    commitSha: "abcdef1234567890",
+    binaryBytes: 1024,
+    binarySha256: "a".repeat(64),
+    leaseId: LEASE.id,
+    expiresAt: LEASE.expires_at,
+    persistent: false,
+    testReceipt: {
+      binary_check: { status: "loaded_and_invoked", invoked_tx_count: 8 },
+      tests: { passed: 8 },
+      summary: { confirmed_count: 0, observation_count: 2 },
+    },
+  });
+  assert.match(md, /\| \*\*Tests\*\* \| Binary loaded & invoked \(8 tx\) · 8 passed · 2 observations \|/);
+});
+
+test("unknown check modes stop before a preview reservation", async (t) => {
+  const { run, requests } = await deployFixture(t);
+  await assert.rejects(run("prepare", { LITESVM_CHECK: "strcit" }), /litesvm-check/);
+  assert.equal(requests.length, 0);
+});
+
+test("a missing LiteSVM check never uploads a binary in strict mode", async (t) => {
+  const { run, requests } = await deployFixture(t);
+  await assert.rejects(run("deploy", { LITESVM_CHECK: "strict", PATH: "" }), /LiteSVM/);
+  assert.equal(requests.length, 0);
+});
 
 test("the native Rust quick starts request the same sBPF v3 tools the Action caches", () => {
   const read = (file) => readFileSync(new URL(file, import.meta.url), "utf8");
@@ -272,15 +643,52 @@ async function deployFixture(t, { unchanged = false, rejectIdl = false } = {}) {
   await once(server, "listening");
   const apiUrl = `http://127.0.0.1:${server.address().port}`;
   const script = fileURLToPath(new URL("./index.mjs", import.meta.url));
-  const deploy = (idlPath = "") => promisify(execFile)(process.execPath, [script, "deploy"], {
+  const outputs = join(root, "outputs");
+  const run = (command, env) => promisify(execFile)(process.execPath, [script, command], {
     env: { API_URL: apiUrl, LEASE_FILE: join(root, "lease.json"), WORKING_DIRECTORY: project,
-      GITHUB_WORKSPACE: project, SO_PATH: "test.so", IDL_PATH: idlPath, COMMENT: "false" },
+      GITHUB_WORKSPACE: project, GITHUB_OUTPUT: outputs, SO_PATH: "test.so", COMMENT: "false", ...env },
     timeout: 5000,
   });
+  const deploy = (idlPath = "") => run("deploy", { IDL_PATH: idlPath });
   const file = join(project, "test.json");
   writeFileSync(file, JSON.stringify({ instructions: [{ name: "check" }] }));
-  return { requests, deploy, file, apiUrl };
+  return { requests, deploy, file, apiUrl, run, outputs, hash, project };
 }
+
+test("a mismatched prebuilt candidate stops before lease lookup or reservation", async (t) => {
+  const { requests, run } = await deployFixture(t);
+  await assert.rejects(run("prepare", { EXPECTED_SHA256: "0".repeat(64) }), /do not match expected build/);
+  assert.deepEqual(requests, []);
+});
+
+test("the prebuilt digest covers padding and is rechecked after preparation", async (t) => {
+  const { requests, run, hash, project } = await deployFixture(t, { unchanged: true });
+  const env = { EXPECTED_SHA256: hash };
+  await assert.rejects(run("prepare", { ...env, PAD_TO_MAX_BYTES: "true", MAX_BYTES: "32" }), /do not match expected build/);
+  await run("prepare", env);
+  writeFileSync(join(project, "test.so"), "a later rebuild");
+  await assert.rejects(run("deploy", env), /do not match expected build/);
+  assert.deepEqual(requests, ["GET /"]);
+});
+
+test("a preview exposes its link and reports when the expected build matched", async (t) => {
+  const { run, hash, outputs, apiUrl } = await deployFixture(t);
+  const { stdout } = await run("deploy", { EXPECTED_SHA256: hash });
+  assert.match(stdout, /Matched expected SHA-256/);
+  assert.ok(readFileSync(outputs, "utf8").includes(`preview-url=${apiUrl}/draft/p/${LEASE.program_id}\n`));
+});
+
+test("a build that needs the reserved ID checks its digest after compilation", async (t) => {
+  const { run, requests, hash } = await deployFixture(t);
+  const env = {
+    EXPECTED_SHA256: hash,
+    SO_PATH: "after.so",
+    BUILD_CMD: 'test -n "$DRAFT_PROGRAM_ID" && cp test.so after.so',
+  };
+  await run("prepare", env);
+  await run("deploy", env);
+  assert.deepEqual(requests, ["GET /", "GET /", "PUT /", "GET /"]);
+});
 
 test("deploy only publishes an explicitly selected IDL after the binary is live", async (t) => {
   const { requests, deploy, apiUrl } = await deployFixture(t);
@@ -288,6 +696,7 @@ test("deploy only publishes an explicitly selected IDL after the binary is live"
   assert.deepEqual(requests, ["GET /", "PUT /", "GET /", "PUT /idl"]);
   assert.ok(stdout.includes(`[Simulate](${apiUrl}/draft/p/${LEASE.program_id}#idl)`));
   assert.ok(!stdout.includes(LEASE.lease_secret));
+  assert.doesNotMatch(stdout, /Matched expected SHA-256/);
 });
 
 test("deploy omits IDL uploads by default and accepts an IDL-only update", async (t) => {
@@ -369,6 +778,24 @@ test("upsertPrComment creates new comment, updates existing sticky comment, and 
   });
   assert.equal(denied.ok, false);
   assert.equal(denied.reason, "missing_permission");
+});
+
+test("a comparison updates only its own bot comment, leaving the preview and quoted markers alone", async () => {
+  const marker = "<!-- 0tx-draft-compare -->";
+  const bot = { login: "github-actions[bot]" };
+  await upsertPrComment({
+    repo: "0sumTX/0tx", prNumber: 7, token: "tok", marker, author: bot.login, body: marker + "\nfixed",
+    fetchImpl: async (url, init) => {
+      if (!init.method) return jsonRes([
+        { id: 1, user: bot, body: COMMENT_MARKER },
+        { id: 2, user: { login: "someone" }, body: marker },
+        { id: 3, user: bot, body: marker + "\nfailed" },
+      ]);
+      assert.equal(init.method, "PATCH");
+      assert.match(url, /\/issues\/comments\/3$/);
+      return jsonRes({ id: 3 });
+    },
+  });
 });
 
 test("uploadAndWait sends the exact padded payload hash and validates the server echo", async () => {

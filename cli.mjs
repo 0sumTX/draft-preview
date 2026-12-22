@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 /**
  * Zero-dependency CLI for 0tx.io/draft:
+ *   npx github:0sumTX/draft-preview litesvm [--strict] [--so <file.so>] [--receipt <out.json>] [--base <base.json>] [-- <cargo test args>]
  *   npx github:0sumTX/draft-preview deploy <file.so> [--build "<cmd>"] [--idl <idl.json>] [--max-bytes <n>] [--lease .draft-lease.json]
  *   npx github:0sumTX/draft-preview idl <idl.json>
  *   npx github:0sumTX/draft-preview fund-tester <devnet_pubkey>
@@ -12,6 +13,7 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import {
   closeLease,
   extendLease,
@@ -26,6 +28,13 @@ import {
 const USAGE = `0tx draft CLI — deploy Solana programs to devnet with 0 SOL (https://0tx.io/draft)
 
 Commands:
+  litesvm                 Run locked Cargo LiteSVM tests and emit an execution + binary receipt
+    --strict              Exit 2 on confirmed test-integrity issues or PR regressions
+    --so <program.so>     Verify whether this deploy binary was loaded and invoked in tests
+    --idl <idl.json>      Decode custom program error codes using an Anchor/Codama IDL
+    --receipt <out.json>  Write machine-readable receipt JSON (0tx.litesvm.receipt.v1)
+    --base <base.json>    Compare against a baseline receipt to prioritize PR regressions
+    --manifest-only       Audit Cargo [[test]] targets without instrumenting LiteSVM
   deploy <program.so>       Reserve (or reuse) a devnet lease, deploy/upgrade .so, print Explorer + preview links
     --build "<cmd>"         Run build command after reserving DRAFT_PROGRAM_ID
     --idl <path.json>       Upload Anchor/Codama IDL JSON after deploy
@@ -72,7 +81,15 @@ function requireLease(path) {
 }
 
 async function main() {
-  const { cmd, arg, flags } = parseArgs(process.argv.slice(2));
+  const rawArgs = process.argv.slice(2);
+  if (rawArgs[0] === "litesvm") {
+    const script = fileURLToPath(new URL("./litesvm.mjs", import.meta.url));
+    const child = spawnSync(process.execPath, [script, ...rawArgs.slice(1)], { stdio: "inherit" });
+    process.exitCode = child.status ?? 1;
+    return;
+  }
+
+  const { cmd, arg, flags } = parseArgs(rawArgs);
   if (!cmd || flags.h || flags.help || cmd === "help") {
     console.log(USAGE);
     return;
