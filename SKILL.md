@@ -22,7 +22,9 @@ Start with the [complete workflow](https://github.com/0sumTX/draft-preview#quick
 
 New free previews from this Action default to **72 hours from reservation**. Check `expires-at` for the deadline. Reusing an ID does not restart the clock. Rerun after expiry to get a new ID. The CLI keeps the regular API term.
 
-A deployed free lease can renew twice for seven days each in the final 72 hours of each term. Previous renewals count. Existing expiry dates stand. Check `free_extensions_remaining` and `next_extension_at` in [lease status](https://0tx.io/draft/llms.txt). An upgrade does not reset either limit. One-off prebuilt uploads reserve the exact file size. Source builds and reusable IDs keep the server ceiling unless you set `max-bytes`.
+A deployed free lease can renew twice for seven days each in the final 72 hours of each term. Previous renewals count. Existing expiry dates stand. Check `free_extensions_remaining` and `next_extension_at` in [lease status](https://0tx.io/draft/llms.txt). An upgrade does not reset either limit.
+
+One-off prebuilt Action previews default to the uploaded file size. Source builds and reusable IDs default to 1 MiB. For a larger build, set `max-bytes: 2097152` in the Action or `--max-bytes 2097152` in the CLI before reserving. Existing IDs keep their original cap across pushes and renewals.
 
 ### Opt-in capabilities
 

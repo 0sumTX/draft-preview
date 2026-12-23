@@ -218,6 +218,8 @@ Every PR gets **one persistent review comment** (`<!-- 0tx-draft-preview -->`) t
 | **Copy this prompt into your coding agent** | A single visible block contains the task and PR link when available. A failed check asks for diagnosis and a proposed fix. A passing check asks for independent review. The prompt requests no edits. |
 | **Build & lease details** | Inspect the project replay command, workflow commit, PR head when different, and lease terms. Copy the program ID and full binary SHA-256 separately when available. |
 
+One-off prebuilt Action previews default to the uploaded file size. Source builds and reusable IDs default to 1 MiB. For a larger build, set `max-bytes: 2097152` in the Action or `--max-bytes 2097152` in the CLI before reserving. Existing IDs keep their original cap across pushes and renewals.
+
 New free previews from this Action default to **72 hours from reservation**. Check `expires-at` for the deadline. Reusing an ID does not restart the clock. Rerun after expiry to get a new ID. The CLI keeps the regular API term.
 
 A deployed free lease can renew twice for seven days each in the final 72 hours of each term. Previous renewals count. Existing expiry dates stand. Check `free_extensions_remaining` and `next_extension_at` in [lease status](https://0tx.io/draft/llms.txt). An upgrade does not reset either limit.
@@ -237,7 +239,7 @@ A deployed free lease can renew twice for seven days each in the final 72 hours 
 | `litesvm-base` | No | `""` | Optional path to a baseline LiteSVM receipt JSON for PR regression comparison. |
 | `install-sbf` | No | `false` | Install and cache `cargo-build-sbf` and platform tools `v1.56` on Linux x64. |
 | `working-directory` | No | `.` | Working directory for `build-cmd`, `verify-cmd`, `so-path`, `idl-path`, and `report-path`. |
-| `max-bytes` | No | automatic | One-off prebuilt uploads use the file size. Source builds and reusable IDs default to the API ceiling so the binary can grow. |
+| `max-bytes` | No | automatic | One-off prebuilt uploads use the file size. Source builds and reusable IDs default to 1 MiB. Request up to 2 MiB at reservation. |
 | `pad-to-max-bytes` | No | `false` | Zero-pad `.so` up to `max-bytes` so small upgrades avoid devnet data extension. |
 | `expected-sha256` | No | `""` | Expected 64-char SHA-256 of the final upload bytes (including padding). |
 | `lease-key` | No | `""` | Optional 16+ char secret (AES-256-GCM) to persist lease state across commits and reclaim rent on PR close. |

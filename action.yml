@@ -51,7 +51,7 @@ inputs:
     required: false
     default: "."
   max-bytes:
-    description: "Upload ceiling. Defaults to file size for one-off prebuilt previews and the API limit for builds or reusable IDs."
+    description: "Upload cap in bytes. Defaults to the file size for one-off prebuilt previews or 1 MiB for builds and reusable IDs. Maximum 2 MiB."
     required: false
     default: ""
   pad-to-max-bytes:

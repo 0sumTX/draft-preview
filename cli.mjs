@@ -34,7 +34,7 @@ Commands:
     --idl <path.json>       Upload Anchor/Codama IDL JSON after deploy
     --receipt <path.json>   Upload LiteSVM execution receipt JSON (0tx.litesvm.receipt.v1) after deploy
     --expected-sha256 <hex> Verify local and uploaded bytes match an exact 64-char SHA-256 digest
-    --max-bytes <int>       Reserve size upper bound in bytes
+    --max-bytes <int>       Upload cap for a new ID in bytes (default 1048576, maximum 2097152)
     --pad                   Zero-pad .so to --max-bytes
   verify                    Check live on-chain ProgramData SHA-256 against the active lease
   idl <path.json>           Upload Anchor/Codama IDL JSON to the active lease (hosted publicly with CORS)
