@@ -51,7 +51,7 @@ inputs:
     required: false
     default: "."
   max-bytes:
-    description: "Optional upper bound in bytes for the reserved devnet program slot."
+    description: "Upload ceiling. Defaults to file size for one-off prebuilt previews and the API limit for builds or reusable IDs."
     required: false
     default: ""
   pad-to-max-bytes:
@@ -112,6 +112,21 @@ outputs:
   binary-sha256:
     description: "SHA-256 hex digest of the uploaded or verified .so binary."
     value: ${{ steps.deploy.outputs.binary-sha256 || steps.verify.outputs.binary-sha256 }}
+  binary-bytes:
+    description: "Uploaded binary size in bytes, including any requested padding."
+    value: ${{ steps.deploy.outputs.binary-bytes }}
+  padding-bytes:
+    description: "Zero bytes appended by this Action."
+    value: ${{ steps.deploy.outputs.padding-bytes }}
+  lease-max-bytes:
+    description: "Upload ceiling on the active lease."
+    value: ${{ steps.deploy.outputs.lease-max-bytes }}
+  onchain-bytes:
+    description: "Verified ProgramData capacity in bytes, excluding the loader header."
+    value: ${{ steps.deploy.outputs.onchain-bytes }}
+  rent-fronted-sol:
+    description: "Devnet rent estimate from uploaded bytes. A grown program can retain extra capacity."
+    value: ${{ steps.deploy.outputs.rent-fronted-sol }}
   upload-verification:
     description: "server-verified, status-only, or unchanged-status-only."
     value: ${{ steps.deploy.outputs.upload-verification }}

@@ -82,10 +82,12 @@ function runContext() {
   const repo = envStr("GITHUB_REPOSITORY");
   const server = envStr("GITHUB_SERVER_URL", "https://github.com").replace(/\/+$/, "");
   const repoUrl = repo ? `${server}/${repo}` : undefined;
+  const prNumber = resolvePrNumber();
+  const prUrl = repoUrl && prNumber ? `${repoUrl}/pull/${prNumber}` : undefined;
   const runId = /^\d+$/.test(envStr("GITHUB_RUN_ID")) ? envStr("GITHUB_RUN_ID") : undefined;
   const runAttempt = /^\d+$/.test(envStr("GITHUB_RUN_ATTEMPT")) ? envStr("GITHUB_RUN_ATTEMPT") : undefined;
   const runUrl = repoUrl && runId ? `${repoUrl}/actions/runs/${runId}` : undefined;
-  return { commitSha, prHeadSha, repo, repoUrl, runId, runAttempt, runUrl };
+  return { commitSha, prHeadSha, repo, repoUrl, prUrl, runId, runAttempt, runUrl };
 }
 
 function readExistingLease(leaseFile, encFile, leaseKey) {
@@ -259,7 +261,7 @@ async function main() {
 
   let maxBytes;
   let expectedSha256;
-  const checkPrebuilt = command === "prepare" && Boolean(envStr("EXPECTED_SHA256")) && !buildCmd;
+  const checkPrebuilt = command === "prepare" && !buildCmd;
   try {
     maxBytes = envOptionalInt("MAX_BYTES");
     expectedSha256 = envStr("EXPECTED_SHA256") || undefined;
@@ -272,10 +274,14 @@ async function main() {
     throw err;
   }
 
+  let paddingBytes = 0;
   function readBinary() {
     const file = resolve(workDir, input);
     assert(existsSync(file), `Compiled .so binary not found at ${file}`);
-    return padBinary(readFileSync(file), { maxBytes, padToMaxBytes: envBool("PAD_TO_MAX_BYTES") });
+    const raw = readFileSync(file);
+    const upload = padBinary(raw, { maxBytes, padToMaxBytes: envBool("PAD_TO_MAX_BYTES") });
+    paddingBytes = upload.length - raw.length;
+    return upload;
   }
 
   if (command === "prepare") {
@@ -287,6 +293,8 @@ async function main() {
         try {
           prebuilt = readBinary();
           checkBinaryHash(prebuilt, expectedSha256);
+          // A reusable PR lease needs room for future builds.
+          if (!leaseKey) maxBytes ??= prebuilt.length;
         } catch (err) {
           await publishFailure({
             failedStage: "binary",
@@ -297,7 +305,9 @@ async function main() {
         }
       }
       const existing = readExistingLease(leaseFile, encFile, leaseKey);
-      const { lease, created } = await prepareLease({ apiUrl, existingLease: existing, maxBytes });
+      const { lease, created } = await prepareLease({
+        apiUrl, existingLease: existing, maxBytes, githubAction: process.env.GITHUB_ACTIONS === "true",
+      });
       maskSecret(lease.lease_secret);
       writeFileSync(leaseFile, JSON.stringify(lease), { mode: 0o600 });
       if (created && leaseKey && encFile) {
@@ -742,6 +752,8 @@ async function main() {
       receiptUploaded: Boolean(receiptUrl),
       receiptFailed: Boolean(receiptError),
       rentFrontedSol: uploaded.status.rent_fronted_sol ?? null,
+      maxBytes: uploaded.status.max_bytes,
+      paddingBytes,
       programInfo: uploaded.status.program_info ?? null,
       deployTxUrl,
       binaryBytes: uploaded.binaryBytes,
@@ -772,6 +784,11 @@ async function main() {
       "deploy-tx-url": deployTxUrl,
       "deploy-kind": uploaded.changed ? deployKind : "unchanged",
       "binary-sha256": uploaded.binarySha256,
+      "binary-bytes": uploaded.binaryBytes,
+      "padding-bytes": paddingBytes,
+      "lease-max-bytes": uploaded.status.max_bytes,
+      "onchain-bytes": onchainVerification.verified ? onchainVerification.onchain_bytes : undefined,
+      "rent-fronted-sol": uploaded.status.rent_fronted_sol,
       "upload-verification": uploaded.uploadVerification,
       "onchain-verified": String(Boolean(onchainVerification.verified)),
       "litesvm-status": testReceipt?.summary?.status ?? "",

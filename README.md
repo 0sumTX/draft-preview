@@ -212,10 +212,13 @@ Every PR gets **one persistent review comment** (`<!-- 0tx-draft-preview -->`) t
 
 | Section | What reviewers and agents see |
 | --- | --- |
-| **Top actions** | Applicable links for **Try preview** (plus prefilled simulation examples), **Verify result** (`#verify` / `#receipt-card`), and **Replay** (pinned run attempt + copyable command) |
+| **Top actions** | Prefilled simulation examples appear first when available. Other controls, including **Try preview**, **Verify result** and **Replay**, move into **Build & lease details** in that case. |
 | **Findings** | Prioritized numbered list (`P0 · Blocking`, `P1 · Review`, `P2 · Note`) shown only when real issues, behavioral diffs, compute breaches, or warnings occur |
 | **Evidence** | Explicit **Ran**, **Changed**, **Verified** (on-chain ProgramData vs. upload-only vs. report binary hash match), and **Unchecked** scope on every run |
-| **Give to agent** | Collapsible Contributor and Reviewer instructions tailored to the exact finding or passing state, treating PR artifacts as untrusted data |
+| **Copy this prompt into your coding agent** | A single visible block contains the task and PR link when available. A failed check asks for diagnosis and a proposed fix. A passing check asks for independent review. The prompt requests no edits. |
+| **Build & lease details** | Inspect the project replay command, workflow commit, PR head when different, and lease terms. Copy the program ID and full binary SHA-256 separately when available. |
+
+New free previews from this Action default to **72 hours from reservation**. Check `expires-at` for the deadline. Reusing an ID does not restart the clock. Rerun after expiry to get a new ID. The CLI keeps the regular API term.
 
 ## Inputs
 
@@ -232,7 +235,7 @@ Every PR gets **one persistent review comment** (`<!-- 0tx-draft-preview -->`) t
 | `litesvm-base` | No | `""` | Optional path to a baseline LiteSVM receipt JSON for PR regression comparison. |
 | `install-sbf` | No | `false` | Install and cache `cargo-build-sbf` and platform tools `v1.56` on Linux x64. |
 | `working-directory` | No | `.` | Working directory for `build-cmd`, `verify-cmd`, `so-path`, `idl-path`, and `report-path`. |
-| `max-bytes` | No | server default | Reserve size upper bound in bytes (smaller values reserve less pool rent). |
+| `max-bytes` | No | automatic | One-off prebuilt uploads use the file size. Source builds and reusable IDs default to the API ceiling so the binary can grow. |
 | `pad-to-max-bytes` | No | `false` | Zero-pad `.so` up to `max-bytes` so small upgrades avoid devnet data extension. |
 | `expected-sha256` | No | `""` | Expected 64-char SHA-256 of the final upload bytes (including padding). |
 | `lease-key` | No | `""` | Optional 16+ char secret (AES-256-GCM) to persist lease state across commits and reclaim rent on PR close. |
@@ -245,6 +248,8 @@ Every PR gets **one persistent review comment** (`<!-- 0tx-draft-preview -->`) t
 ## Outputs
 
 `lease-id`, `program-id`, `preview-url`, `explorer-url`, `receipt-url`, `deploy-tx-url`, `deploy-kind`, `binary-sha256`, `upload-verification`, `onchain-verified`, `litesvm-status`, `verify-status`, `expires-at`, `status`, `recovered-sol`.
+
+For deployment costs, compare `binary-bytes` (including `padding-bytes`) with `lease-max-bytes` (upload ceiling) and `onchain-bytes` (verified program capacity, excluding loader metadata). Fresh deployments allocate the upload size. An upgrade can retain additional space. `rent-fronted-sol` estimates devnet rent from the uploaded size. `recovered-sol` reports rent returned on close.
 
 ## One-command CLI (zero dependencies, Node >= 20)
 

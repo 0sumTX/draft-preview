@@ -20,6 +20,8 @@ Start with the [complete workflow](https://github.com/0sumTX/draft-preview#quick
     lease-key: ${{ secrets.DRAFT_PREVIEW_KEY }} # optional: upgrades same ID & reclaims rent on PR close
 ```
 
+New free previews from this Action default to **72 hours from reservation**. Check `expires-at` for the deadline. Reusing an ID does not restart the clock. Rerun after expiry to get a new ID. The CLI keeps the regular API term. One-off prebuilt uploads reserve the exact file size. Source builds and reusable IDs keep the server ceiling unless you set `max-bytes`.
+
 ### Opt-in capabilities
 
 - **Anchor programs:** substitute `DRAFT_PROGRAM_ID` into `declare_id!` and `[programs.devnet]` in `Anchor.toml`, then build the crate with `cargo build-sbf` ([Anchor example](https://github.com/0sumTX/draft-preview#anchor-programs)).
