@@ -2,7 +2,7 @@
 
 Open a pull request and get **one continuously updated review comment**: live Solana devnet preview with 0 SOL, on-chain bytecode verification, runnable simulation examples, optional project verification checks (tests, behavioral diffs, compute changes, LiteSVM receipts), and agent review guidance.
 
-[See a real PR](https://github.com/0sumTX/draft-preview-demo/pull/3#issuecomment-7885209730) · [Try the working preview](https://0tx.io/draft#github) · [Quick start](#quick-start-copy-into-githubworkflowsdraft-previewyml) · [Custom verifiers & Crust](#custom-toolchains-and-verifiers-crust-mollusk-python-lean)
+[See Draft catch a double fee in PR #7](https://github.com/0sumTX/draft-preview-demo/pull/7#issuecomment-8009121220) · [Try the 995/996 swap](https://0tx.io/draft#github) · [Quick start](#quick-start-copy-into-githubworkflowsdraft-previewyml) · [Custom verifiers & Crust](#custom-toolchains-and-verifiers-crust-mollusk-python-lean)
 
 **Zero secrets to start.** No funded CI wallet, RPC key, or 0tx account required. Draft fronts the devnet rent from a recycled pool and reclaims it automatically.
 
@@ -294,6 +294,7 @@ npx skills add 0sumTX/draft-preview
 
 ## Examples
 
-- **Live Swap PR:** [PR #3](https://github.com/0sumTX/draft-preview-demo/pull/3#issuecomment-7885209730) · [Try on 0tx.io/draft#github](https://0tx.io/draft#github) — test `995` (passes) vs `996` (`BelowMinimum`) in the browser with no wallet.
+- [**PR #7 · Double fee**](https://github.com/0sumTX/draft-preview-demo/pull/7#issuecomment-8009121220) — All five unit tests passed. Draft replayed a simulated 1,000 USDC swap and showed the trader’s payout drop from 995 to 990 USDT. A one-line fix restored the 995 USDT payout.
+- [**Try the swap minimum**](https://0tx.io/draft#github) — In this separate demo, a minimum of 995 passes and 996 returns `BelowMinimum`. No wallet required.
 - **In-place upgrade & rent recovery:** [PR #1](https://github.com/0sumTX/draft-preview-demo/pull/1) — deployed, upgraded on the same Program ID, and reclaimed `0.084823075` devnet SOL on close.
 - **Prefilled Rootbit preview:** [PR #5](https://github.com/0sumTX/draft-preview-demo/pull/5) — fixed-quote simulation built with Rootbit.
