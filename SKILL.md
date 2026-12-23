@@ -1,15 +1,15 @@
 ---
 name: draft-preview
-description: Deploy and upgrade Solana programs on devnet with 0 SOL in GitHub Actions or via CLI (0tx.io/draft), and verify LiteSVM test runs with execution and binary receipts.
+description: Deploy, verify, and review Solana programs on devnet with 0 SOL in GitHub Actions or via CLI (0tx.io/draft). Use when setting up Solana devnet PR previews, prefilled simulation examples, custom verification reports, LiteSVM receipts, or funding a devnet tester wallet.
 ---
 
-# 0tx draft — 0-SOL Solana Devnet Deploys & LiteSVM Receipts (GitHub Action + CLI)
+# 0tx draft — Solana PR Previews & Verification (GitHub Action + CLI)
 
-Deploy and upgrade Solana sBPF v3 programs on devnet with **0 SOL, no funded CI wallet, no RPC key, and no 0tx account**, backed by [0tx.io/draft](https://0tx.io/draft).
+Deploy, verify on-chain, and review Solana sBPF v3+ programs on devnet with **0 SOL, no funded CI wallet, no RPC key, and no 0tx account**, backed by [0tx.io/draft](https://0tx.io/draft).
 
-## GitHub Actions (per-PR devnet deploys)
+## GitHub Actions (one canonical Action: `0sumTX/draft-preview@v1`)
 
-Start with the [complete workflow](https://github.com/0sumTX/draft-preview#quick-start-copy-into-githubworkflowsdraft-previewyml) for same-repo PRs. On Linux x64 with Cargo and rustup, v1.2.1+ can install and cache the compiler for the build step. Keep the explicit platform tools version. Omit `install-sbf` if the repo provides its own compiler. Anchor projects still need their Anchor toolchain.
+Start with the [complete workflow](https://github.com/0sumTX/draft-preview#quick-start-copy-into-githubworkflowsdraft-previewyml) for same-repo PRs. On Linux x64 with Cargo and rustup, `install-sbf: true` installs and caches `cargo-build-sbf` and platform tools `v1.56`. Omit `install-sbf` for custom toolchains (such as Crust, Rootbit, Rattle, or prebuilt `.so` files).
 
 ```yaml
 - uses: 0sumTX/draft-preview@v1
@@ -20,36 +20,40 @@ Start with the [complete workflow](https://github.com/0sumTX/draft-preview#quick
     lease-key: ${{ secrets.DRAFT_PREVIEW_KEY }} # optional: upgrades same ID & reclaims rent on PR close
 ```
 
-For Anchor, follow the [workspace example](https://github.com/0sumTX/draft-preview#anchor-programs). Use the reserved `DRAFT_PROGRAM_ID` in `declare_id!` and the devnet entry in `Anchor.toml`. Build the crate directly with `cargo build-sbf`, then use `anchor idl build` if the preview needs an interface.
+### Opt-in capabilities
 
-For a prebuilt program already tested in CI, point `so-path` at those exact bytes and pass their SHA-256 to `expected-sha256`. Leave `build-cmd` empty. The Action checks the digest before reserving and again before uploading. Use its `preview-url` output to share the deployed or unchanged build.
-
-For interactive previews, use v1.2.0 or later. Set `idl-path` under `with` only when the project wants to publish an IDL. For example, `idl-path: target/idl/my_program.json` selects the file relative to `working-directory`. It must be inside the workspace and at most 512 KiB. Hosted interfaces are public by default.
-
-The Action uploads it after the program is live, including on unchanged builds. A nonempty top-level `instructions` array enables **Simulate** in the PR comment. If the IDL upload fails, the step fails and the program stays deployed.
-
-For trusted Rust workspaces with crates.io LiteSVM (`0.11`–`0.18+`), v1.3.0+ accepts [`litesvm-check: warn` or `strict`](README.md#litesvm-execution--binary-receipts-v13) (default `off`), plus optional `litesvm-receipt` and `litesvm-base` paths. Both run locked tests with a temporary observation-only LiteSVM override, distinguish loaded vs. invoked deploy binaries, separate confirmed issues (pre-program rejections behind bare `is_err()`, uninvoked/unloaded deploy binaries, CPI signer leaks in downgrade tests, or baseline regressions) from observations (decoded program errors behind `is_err()`, unexecuted feature-gated Cargo `[[test]]` targets), and write a machine-readable `0tx.litesvm.receipt.v1` JSON receipt. Strict mode blocks upload only on confirmed issues (or introduced regressions when `litesvm-base` is provided). Failed tests, incomplete checks or changed upload bytes stop either mode. Observing that a binary was loaded and invoked does not establish complete test coverage.
+- **Anchor programs:** substitute `DRAFT_PROGRAM_ID` into `declare_id!` and `[programs.devnet]` in `Anchor.toml`, then build the crate with `cargo build-sbf` ([Anchor example](https://github.com/0sumTX/draft-preview#anchor-programs)).
+- **Interactive simulation & prefilled examples:** set `idl-path` (Anchor or Codama JSON <= 512 KiB inside the workspace, public by default) and optional `examples` (up to 5 lines of `Label | arg=val` or `Label | ix=name&arg=val`). Examples are validated against top-level IDL instructions and shown as clickable links at the top of the PR comment.
+- **Custom build & verification harnesses (Crust, Mollusk, Python, Lean, Anchor tests):** set `verify-cmd` (receives `DRAFT_PROGRAM_ID`, `DRAFT_SO_PATH`, `DRAFT_SO_SHA256`, `DRAFT_SO_BYTES`, `DRAFT_REPORT_PATH` with all GitHub/lease secrets stripped) and optional `report-path` (`0tx.draft.report.v1` JSON <= 256 KiB). Failing commands, `status: "failed"`, or `compute.status: "over_budget"` skip deployment, update the PR comment with the finding and repro command, and fail the check.
+- **Offline verification (`mode: verify`):** run `build-cmd`, `verify-cmd`, `litesvm-check`, and `report-path` without reserving a devnet lease or requiring secrets (useful for fork PRs or private code).
+- **LiteSVM execution & binary receipts (`litesvm-check: warn | strict`):** runs locked crates.io LiteSVM (`0.11`–`0.18+`) tests, verifies the deployed `.so` was loaded and invoked, optionally diffs against `litesvm-base`, and uploads the `0tx.litesvm.receipt.v1` JSON to the preview page (`#receipt-card`, output `receipt-url`).
+- **Prebuilt digest pin:** pass `expected-sha256` with `so-path` (and no `build-cmd`) to check the exact payload bytes before reserving a lease and again before uploading.
+- **Live on-chain verification:** after deployment, the Action calls `/draft/v1/programs/:id/verify` and reports `onchain-verified` (`true`/`false`), failing closed on a ProgramData digest mismatch.
+- **Fork RPC test source review (`mode: check`):** keep in a separate `pull_request_target` workflow on the trusted default branch; reads PR JS/TS test files via GitHub API without checking out or executing fork code.
 
 ## One-command CLI (zero npm dependencies, Node >= 20)
 
 ```sh
-# Run locked LiteSVM tests and emit an execution + binary receipt
-npx github:0sumTX/draft-preview litesvm --strict --so target/deploy/my_program.so --receipt receipt.json
-
 # Deploy or upgrade in place (saves lease to .draft-lease.json)
 npx github:0sumTX/draft-preview deploy target/deploy/my_program.so --build "cargo build-sbf --tools-version v1.56 --arch v3"
 
-# Host Anchor/Codama IDL publicly with CORS
-npx github:0sumTX/draft-preview idl target/idl/my_program.json
+# Check live on-chain ProgramData SHA-256 against the active lease
+npx github:0sumTX/draft-preview verify
 
-# Request one drip for a deployed lease, subject to Drip limits
+# Host Anchor/Codama IDL or LiteSVM receipt publicly with CORS
+npx github:0sumTX/draft-preview idl target/idl/my_program.json
+npx github:0sumTX/draft-preview receipt target/receipt.json
+
+# Run LiteSVM check or fork RPC source check locally
+npx github:0sumTX/draft-preview litesvm --strict --so target/deploy/my_program.so --receipt receipt.json
+npx github:0sumTX/draft-preview check --base upstream/main --repo owner/fork
+
+# Request one devnet drip for a deployed lease, subject to Drip limits
 npx github:0sumTX/draft-preview fund-tester <devnet-wallet-address>
 
 # Extend lease (up to 30 days) or close early to reclaim rent
 npx github:0sumTX/draft-preview extend
 npx github:0sumTX/draft-preview close
 ```
-
-The CLI retries `428 pow_required` once before expiry. It reports funding only with a `devnet_tx` signature for the requested devnet address and [Drip amount](https://0tx.io/drip/v1/stats). On `delivery_pending`, 0tx retries the transfer. Check the balance before requesting again.
 
 Full HTTP API spec: `https://0tx.io/draft/llms.txt` · `https://0tx.io/draft/openapi.json`.

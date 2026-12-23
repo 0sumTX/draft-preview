@@ -1,6 +1,6 @@
 name: "Deploy Solana Devnet Preview"
 author: "0tx"
-description: "Deploy and upgrade Solana programs to devnet with 0 SOL via 0tx.io/draft, sticky PR comments, and LiteSVM execution receipts."
+description: "Solana PR previews and review checks on devnet with 0 SOL via 0tx.io/draft: on-chain verification, runnable examples, custom verifiers, and auto rent reclaim."
 branding:
   icon: "upload-cloud"
   color: "black"
@@ -14,8 +14,20 @@ inputs:
     description: "Optional Anchor or Codama IDL JSON to publish with the preview. Public by default. Relative to working-directory and inside the workspace."
     required: false
     default: ""
+  examples:
+    description: "Optional newline-separated prefilled simulation examples (`Label | arg=val` or `Label | ix=name&arg=val`), up to 5. Requires idl-path."
+    required: false
+    default: ""
   build-cmd:
     description: "Optional shell command to compile the program after reserving the program ID (exported as DRAFT_PROGRAM_ID)."
+    required: false
+    default: ""
+  verify-cmd:
+    description: "Optional shell command to run your project's own tests, replay, or verification tooling before upload (receives DRAFT_SO_PATH, DRAFT_SO_SHA256, DRAFT_REPORT_PATH)."
+    required: false
+    default: ""
+  report-path:
+    description: "Optional path (relative to working-directory) to a structured 0tx.draft.report.v1 JSON report produced by verify-cmd or an earlier step."
     required: false
     default: ""
   litesvm-check:
@@ -35,7 +47,7 @@ inputs:
     required: false
     default: "false"
   working-directory:
-    description: "Working directory for build-cmd, so-path and idl-path."
+    description: "Working directory for build-cmd, verify-cmd, so-path, idl-path and report-path."
     required: false
     default: "."
   max-bytes:
@@ -55,17 +67,21 @@ inputs:
     required: false
     default: ""
   mode:
-    description: "Action mode: 'auto' (close on PR closed event, else deploy), 'deploy', or 'close'."
+    description: "Action mode: auto (close on PR closed, else deploy), deploy, verify (offline checks/report only, no devnet deploy), close, or check (source-only fork RPC test review)."
     required: false
     default: "auto"
   comment:
-    description: "Post or update a sticky PR comment with Explorer links and deploy status (requires pull-requests: write)."
+    description: "Post or update the cohesive PR comment for the selected mode (requires pull-requests: write)."
     required: false
     default: "true"
   github-token:
     description: "GitHub token for PR comments and encrypted lease artifact restore."
     required: false
     default: "${{ github.token }}"
+  app-slug:
+    description: "GitHub App slug for matching the check comment to the bot that owns it. Use with that app's installation token."
+    required: false
+    default: "github-actions"
   api-url:
     description: "0tx API base URL."
     required: false
@@ -84,6 +100,9 @@ outputs:
   preview-url:
     description: "Draft devnet preview page for the deployed or unchanged program."
     value: ${{ steps.deploy.outputs.preview-url }}
+  receipt-url:
+    description: "Hosted 0tx.litesvm.receipt.v1 JSON URL when litesvm-check uploaded a receipt."
+    value: ${{ steps.deploy.outputs.receipt-url }}
   deploy-tx-url:
     description: "Solana Explorer URL for the latest deploy or upgrade transaction."
     value: ${{ steps.deploy.outputs.deploy-tx-url }}
@@ -91,20 +110,26 @@ outputs:
     description: "deploy, upgrade, or unchanged."
     value: ${{ steps.deploy.outputs.deploy-kind }}
   binary-sha256:
-    description: "SHA-256 hex digest of the uploaded .so binary."
-    value: ${{ steps.deploy.outputs.binary-sha256 }}
+    description: "SHA-256 hex digest of the uploaded or verified .so binary."
+    value: ${{ steps.deploy.outputs.binary-sha256 || steps.verify.outputs.binary-sha256 }}
   upload-verification:
     description: "server-verified, status-only, or unchanged-status-only."
     value: ${{ steps.deploy.outputs.upload-verification }}
+  onchain-verified:
+    description: "true when live devnet ProgramData SHA-256 matched the uploaded digest, false otherwise."
+    value: ${{ steps.deploy.outputs.onchain-verified }}
   litesvm-status:
     description: "clean, observations, confirmed_issues, or empty when litesvm-check is off."
-    value: ${{ steps.deploy.outputs.litesvm-status }}
+    value: ${{ steps.deploy.outputs.litesvm-status || steps.verify.outputs.litesvm-status }}
+  verify-status:
+    description: "passed, changed, failed, incomplete, observations, skipped, or untested."
+    value: ${{ steps.deploy.outputs.verify-status || steps.verify.outputs.verify-status || steps.prepare.outputs.verify-status }}
   expires-at:
     description: "ISO-8601 lease expiry timestamp."
     value: ${{ steps.deploy.outputs.expires-at || steps.prepare.outputs.expires-at }}
   status:
-    description: "Final lease status (deployed, closed, closing, or none)."
-    value: ${{ steps.deploy.outputs.status || steps.close.outputs.status }}
+    description: "Final status (deployed, verified, changed, incomplete, observations, skipped, failed, closed, closing, or none)."
+    value: ${{ steps.deploy.outputs.status || steps.verify.outputs.status || steps.close.outputs.status || steps.prepare.outputs.status }}
   recovered-sol:
     description: "Devnet SOL reclaimed on close (empty if queued)."
     value: ${{ steps.close.outputs.recovered-sol }}
@@ -125,17 +150,30 @@ runs:
         if [[ "$mode" == "auto" ]]; then
           if [[ "$EVENT_ACTION" == "closed" ]]; then mode="close"; else mode="deploy"; fi
         fi
+        if [[ "$mode" != "deploy" && "$mode" != "verify" && "$mode" != "close" && "$mode" != "check" ]]; then
+          echo "::error::Unsupported mode '$mode'. Use auto, deploy, verify, close, or check."
+          exit 1
+        fi
         echo "mode=$mode" >> "$GITHUB_OUTPUT"
         echo "state-name=0tx-draft-lease-pr-${PR_NUM:-manual}" >> "$GITHUB_OUTPUT"
         echo "lease-file=$RUNNER_TEMP/0tx-draft-lease.json" >> "$GITHUB_OUTPUT"
         echo "enc-file=$RUNNER_TEMP/0tx-draft-lease.enc.json" >> "$GITHUB_OUTPUT"
-        if [[ "$mode" == deploy && "$INSTALL_SBF" == true ]]; then
+        if [[ ( "$mode" == "deploy" || "$mode" == "verify" ) && "$INSTALL_SBF" == "true" ]]; then
           if [[ "$RUNNER_OS/$RUNNER_ARCH" != Linux/X64 ]]; then
             echo "::error::install-sbf requires Linux x64. Use ubuntu-24.04 or provide your own compiler."
             exit 1
           fi
           echo "sbf-dir=$RUNNER_TEMP/draft-sbf" >> "$GITHUB_OUTPUT"
         fi
+
+    - name: Check whether RPC tests use the selected confirmation level
+      if: steps.ctx.outputs.mode == 'check'
+      shell: bash
+      env:
+        COMMENT: ${{ inputs.comment }}
+        GH_TOKEN: ${{ inputs.github-token }}
+        DRAFT_APP_SLUG: ${{ inputs.app-slug }}
+      run: node "$GITHUB_ACTION_PATH/check-pr.mjs"
 
     - name: Cache Solana build tools
       id: sbf-cache
@@ -161,7 +199,7 @@ runs:
         tar -xjf platform-tools.tar.bz2 -C draft-sbf/v1.56/platform-tools
 
     - name: Restore encrypted lease artifact
-      if: inputs.lease-key != ''
+      if: (steps.ctx.outputs.mode == 'deploy' || steps.ctx.outputs.mode == 'close') && inputs.lease-key != ''
       shell: bash
       env:
         GH_TOKEN: ${{ inputs.github-token }}
@@ -214,9 +252,14 @@ runs:
         WORKING_DIRECTORY: ${{ inputs.working-directory }}
         BUILD_CMD: ${{ inputs.build-cmd }}
         LITESVM_CHECK: ${{ inputs.litesvm-check }}
+        LITESVM_RECEIPT_PATH: ${{ inputs.litesvm-receipt }}
+        LITESVM_BASE_RECEIPT: ${{ inputs.litesvm-base }}
         SO_PATH: ${{ inputs.so-path }}
         PAD_TO_MAX_BYTES: ${{ inputs.pad-to-max-bytes }}
         EXPECTED_SHA256: ${{ inputs.expected-sha256 }}
+        COMMENT: ${{ inputs.comment }}
+        GH_TOKEN: ${{ inputs.github-token }}
+        PR_NUMBER: ${{ github.event.pull_request.number }}
       run: node "${{ github.action_path }}/index.mjs" prepare
 
     - name: Save encrypted lease artifact
@@ -229,7 +272,7 @@ runs:
         if-no-files-found: error
         overwrite: true
 
-    - name: Build, deploy to devnet, and comment on PR
+    - name: Build, verify, deploy to devnet, and comment on PR
       id: deploy
       if: steps.ctx.outputs.mode == 'deploy'
       shell: bash
@@ -240,6 +283,9 @@ runs:
         LEASE_KEY: ${{ inputs.lease-key }}
         WORKING_DIRECTORY: ${{ inputs.working-directory }}
         BUILD_CMD: ${{ inputs.build-cmd }}
+        VERIFY_CMD: ${{ inputs.verify-cmd }}
+        REPORT_PATH: ${{ inputs.report-path }}
+        EXAMPLES: ${{ inputs.examples }}
         LITESVM_CHECK: ${{ inputs.litesvm-check }}
         LITESVM_RECEIPT_PATH: ${{ inputs.litesvm-receipt }}
         LITESVM_BASE_RECEIPT: ${{ inputs.litesvm-base }}
@@ -259,8 +305,37 @@ runs:
         fi
         node "${{ github.action_path }}/index.mjs" deploy
 
+    - name: Run offline verification and comment on PR
+      id: verify
+      if: steps.ctx.outputs.mode == 'verify'
+      shell: bash
+      env:
+        API_URL: ${{ inputs.api-url }}
+        WORKING_DIRECTORY: ${{ inputs.working-directory }}
+        BUILD_CMD: ${{ inputs.build-cmd }}
+        VERIFY_CMD: ${{ inputs.verify-cmd }}
+        REPORT_PATH: ${{ inputs.report-path }}
+        LITESVM_CHECK: ${{ inputs.litesvm-check }}
+        LITESVM_RECEIPT_PATH: ${{ inputs.litesvm-receipt }}
+        LITESVM_BASE_RECEIPT: ${{ inputs.litesvm-base }}
+        SO_PATH: ${{ inputs.so-path }}
+        IDL_PATH: ${{ inputs.idl-path }}
+        MAX_BYTES: ${{ inputs.max-bytes }}
+        PAD_TO_MAX_BYTES: ${{ inputs.pad-to-max-bytes }}
+        EXPECTED_SHA256: ${{ inputs.expected-sha256 }}
+        COMMENT: ${{ inputs.comment }}
+        GH_TOKEN: ${{ inputs.github-token }}
+        PR_NUMBER: ${{ github.event.pull_request.number }}
+        DRAFT_SBF_DIR: ${{ steps.ctx.outputs.sbf-dir }}
+      run: |
+        if [[ -n "$DRAFT_SBF_DIR" ]]; then
+          export PATH="$DRAFT_SBF_DIR/bin:$PATH"
+          export SOLANA_PLATFORM_TOOLS_DIR="$DRAFT_SBF_DIR"
+        fi
+        node "${{ github.action_path }}/index.mjs" verify
+
     - name: Scrub temporary lease credentials
-      if: always()
+      if: always() && (steps.ctx.outputs.mode == 'deploy' || steps.ctx.outputs.mode == 'close')
       shell: bash
       env:
         LEASE_FILE: ${{ steps.ctx.outputs.lease-file }}

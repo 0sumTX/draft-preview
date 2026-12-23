@@ -1,7 +1,7 @@
 {
   "name": "draft-preview",
-  "version": "1.3.0",
-  "description": "Zero-dependency CLI and GitHub Action for 0-SOL Solana devnet program deploys and LiteSVM execution receipts via 0tx.io/draft",
+  "version": "1.4.0",
+  "description": "Zero-dependency CLI and GitHub Action for Solana devnet PR previews, on-chain verification, runnable examples, and custom verifiers via 0tx.io/draft",
   "type": "module",
   "license": "MIT",
   "bin": {

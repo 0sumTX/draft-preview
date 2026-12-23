@@ -1,7 +1,6 @@
 #!/usr/bin/env node
 /**
  * Zero-dependency CLI for 0tx.io/draft:
- *   npx github:0sumTX/draft-preview litesvm [--strict] [--so <file.so>] [--receipt <out.json>] [--base <base.json>] [-- <cargo test args>]
  *   npx github:0sumTX/draft-preview deploy <file.so> [--build "<cmd>"] [--idl <idl.json>] [--max-bytes <n>] [--lease .draft-lease.json]
  *   npx github:0sumTX/draft-preview idl <idl.json>
  *   npx github:0sumTX/draft-preview fund-tester <devnet_pubkey>
@@ -22,25 +21,34 @@ import {
   prepareLease,
   uploadAndWait,
   uploadIdlFile,
+  uploadReceiptFile,
   validateLease,
+  verifyProgram,
 } from "./lib.mjs";
 
-const USAGE = `0tx draft CLI — deploy Solana programs to devnet with 0 SOL (https://0tx.io/draft)
+const USAGE = `0tx draft CLI — Solana devnet previews & verification with 0 SOL (https://0tx.io/draft)
 
 Commands:
-  litesvm                 Run locked Cargo LiteSVM tests and emit an execution + binary receipt
-    --strict              Exit 2 on confirmed test-integrity issues or PR regressions
-    --so <program.so>     Verify whether this deploy binary was loaded and invoked in tests
-    --idl <idl.json>      Decode custom program error codes using an Anchor/Codama IDL
-    --receipt <out.json>  Write machine-readable receipt JSON (0tx.litesvm.receipt.v1)
-    --base <base.json>    Compare against a baseline receipt to prioritize PR regressions
-    --manifest-only       Audit Cargo [[test]] targets without instrumenting LiteSVM
-  deploy <program.so>       Reserve (or reuse) a devnet lease, deploy/upgrade .so, print Explorer + preview links
+  deploy <program.so>       Reserve (or reuse) a devnet lease, deploy/upgrade .so, verify on-chain, print links
     --build "<cmd>"         Run build command after reserving DRAFT_PROGRAM_ID
     --idl <path.json>       Upload Anchor/Codama IDL JSON after deploy
+    --receipt <path.json>   Upload LiteSVM execution receipt JSON (0tx.litesvm.receipt.v1) after deploy
+    --expected-sha256 <hex> Verify local and uploaded bytes match an exact 64-char SHA-256 digest
     --max-bytes <int>       Reserve size upper bound in bytes
     --pad                   Zero-pad .so to --max-bytes
+  verify                    Check live on-chain ProgramData SHA-256 against the active lease
   idl <path.json>           Upload Anchor/Codama IDL JSON to the active lease (hosted publicly with CORS)
+  receipt <path.json>       Upload LiteSVM execution receipt JSON to the active lease preview page
+  litesvm                   Run locked Cargo LiteSVM tests and emit an execution + binary receipt
+    --strict                Exit 2 on confirmed test-integrity issues or PR regressions
+    --so <program.so>       Verify whether this deploy binary was loaded and invoked in tests
+    --idl <idl.json>        Decode custom program error codes using an Anchor/Codama IDL
+    --receipt <out.json>    Write machine-readable receipt JSON (0tx.litesvm.receipt.v1)
+    --base <base.json>      Compare against a baseline receipt to prioritize PR regressions
+    --manifest-only         Audit Cargo [[test]] targets without instrumenting LiteSVM
+  check                     Review committed Solana RPC tests and print Markdown for a PR
+    --base <ref>            Compare changed tests with the branch point (e.g. upstream/main)
+    --repo <owner/repo>     Link to the exact lines in the fork at HEAD
   fund-tester <pubkey>      Request one devnet drip per deployed lease (shares drip limits)
   extend                    Extend the active lease (up to 30 days from now)
   status                    Show current lease status, fronted rent, and links
@@ -80,6 +88,13 @@ function requireLease(path) {
   return lease;
 }
 
+function printHint(hint) {
+  if (!hint || typeof hint.message !== "string" || !hint.message) return;
+  const head = typeof hint.headline === "string" && hint.headline ? `${hint.headline} ` : "";
+  const contact = typeof hint.contact === "string" && hint.contact ? ` (${hint.contact})` : "";
+  console.log(`\n${head}${hint.message}${contact}`);
+}
+
 async function main() {
   const rawArgs = process.argv.slice(2);
   if (rawArgs[0] === "litesvm") {
@@ -92,6 +107,13 @@ async function main() {
   const { cmd, arg, flags } = parseArgs(rawArgs);
   if (!cmd || flags.h || flags.help || cmd === "help") {
     console.log(USAGE);
+    return;
+  }
+
+  if (cmd === "check") {
+    assert(!arg && Object.keys(flags).every(k => k === "base" || k === "repo"), "Usage: check [--base ref] [--repo owner/repo]");
+    const { checkLocal } = await import("./check.mjs");
+    console.log(checkLocal(flags.base, flags.repo));
     return;
   }
 
@@ -141,6 +163,12 @@ async function main() {
       const idlRes = await uploadIdlFile({ apiUrl, lease, idl: idlObj });
       console.log(`Hosted IDL:   ${idlRes.idl_url}`);
     }
+    if (flags.receipt) {
+      const receiptObj = JSON.parse(readFileSync(resolve(flags.receipt), "utf8"));
+      const receiptRes = await uploadReceiptFile({ apiUrl, lease, receipt: receiptObj });
+      console.log(`Test Receipt: ${receiptRes.receipt_url}`);
+    }
+    if (out.changed) printHint(s.hint);
     return;
   }
 
@@ -150,6 +178,15 @@ async function main() {
     const idlObj = JSON.parse(readFileSync(resolve(arg), "utf8"));
     const res = await uploadIdlFile({ apiUrl, lease, idl: idlObj });
     console.log(`Hosted IDL live at: ${res.idl_url}`);
+    return;
+  }
+
+  if (cmd === "receipt") {
+    assert(arg, "Usage: receipt <path/to/receipt.json>");
+    const lease = requireLease(leasePath);
+    const receiptObj = JSON.parse(readFileSync(resolve(arg), "utf8"));
+    const res = await uploadReceiptFile({ apiUrl, lease, receipt: receiptObj });
+    console.log(`Test receipt live at: ${res.receipt_url} (preview: ${res.preview_url}#receipt-card)`);
     return;
   }
 
@@ -169,6 +206,15 @@ async function main() {
     const next = { ...lease, expires_at: updated.expires_at };
     writeFileSync(leasePath, JSON.stringify(next, null, 2) + "\n", { mode: 0o600 });
     console.log(`Extended lease ${lease.id} — new expiry: ${updated.expires_at}`);
+    printHint(updated.hint);
+    return;
+  }
+
+  if (cmd === "verify") {
+    const lease = requireLease(leasePath);
+    const v = await verifyProgram({ apiUrl, lease });
+    console.log(JSON.stringify(v, null, 2));
+    if (!v.verified) process.exitCode = 1;
     return;
   }
 

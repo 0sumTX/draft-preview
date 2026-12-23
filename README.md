@@ -1,18 +1,25 @@
-# Solana devnet previews & LiteSVM receipts for pull requests
+# Draft — Solana PR Previews & Verification
 
-Open a pull request and get a live Solana program in a GitHub comment — plus an optional LiteSVM execution & binary receipt that verifies the exact `.so` binary was loaded, invoked, and tested honestly before upload. Draft covers the rent. Reviewers can try supported instructions in the browser without a wallet.
+Open a pull request and get **one continuously updated review comment**: live Solana devnet preview with 0 SOL, on-chain bytecode verification, runnable simulation examples, optional project verification checks (tests, behavioral diffs, compute changes, LiteSVM receipts), and agent review guidance.
 
-[Try the swap demo](https://github.com/0sumTX/draft-preview-demo/pull/3#issuecomment-7885209730) · [Add the workflow](#quick-start-copy-into-githubworkflowsdraft-previewyml)
+[See a real PR](https://github.com/0sumTX/draft-preview-demo/pull/3#issuecomment-7885209730) · [Try the working preview](https://0tx.io/draft#github) · [Quick start](#quick-start-copy-into-githubworkflowsdraft-previewyml) · [Custom verifiers & Crust](#custom-toolchains-and-verifiers-crust-mollusk-python-lean)
 
-The Action runs your build with `DRAFT_PROGRAM_ID`, deploys the sBPF v3 binary and updates one PR comment. No funded CI wallet, RPC key or 0tx account required.
+**Zero secrets to start.** No funded CI wallet, RPC key, or 0tx account required. Draft fronts the devnet rent from a recycled pool and reclaims it automatically.
 
-- Set `litesvm-check: warn` or `strict` to watch LiteSVM during `cargo test --locked` and emit a machine-readable execution & binary receipt (`0tx.litesvm.receipt.v1`).
-- Set `idl-path` to publish an interface and let reviewers simulate supported instructions.
-- Set `lease-key` to keep the same program ID across pushes and reclaim rent when the PR closes. Without it, each run gets a fresh preview that expires automatically.
+- **Deploy & verify on-chain:** runs your `build-cmd` with `DRAFT_PROGRAM_ID`, uploads any sBPF v3+ `.so`, checks upload SHA-256, and queries live devnet `ProgramData` verification.
+- **Let reviewers try examples:** pass `idl-path` plus optional `examples` to put one-click prefilled simulation links directly in the PR comment (no wallet, no tokens moved).
+- **Bring your own verifier or test suite:** pass `verify-cmd` and an optional `report-path` (`0tx.draft.report.v1`) for behavioral diffs, compute budgets, and reproducible findings—or enable `litesvm-check` for crates.io LiteSVM workspaces.
+- **Honest status every push:** clearly distinguishes **Deployed**, **Verified on-chain**, **Tested**, **Changed**, **Failed**, **Incomplete**, and **Skipped**, and updates the same comment on failures, fixes, and PR close.
+
+## Set up with a coding agent
+
+Paste this prompt into Claude Code, Cursor, or Codex inside your Solana program repository:
+
+> Add https://github.com/0sumTX/draft-preview to this repo for same-repo PRs. Adapt the build command and .so path, start without secrets, and optionally wire our verification command, IDL or example inputs. Show me the diff before publishing an interface or pushing.
 
 ## Quick start (copy into `.github/workflows/draft-preview.yml`)
 
-Replace `my_program.so` with your program's filename. This workflow runs on branches in the same repo. Only use a lease key on branches you trust.
+Replace `my_program.so` with your program's filename. Works with zero secrets out of the box on branches in the same repository. Only use a `lease-key` secret on branches whose authors you trust.
 
 ```yaml
 name: Solana devnet preview
@@ -44,7 +51,15 @@ jobs:
           install-sbf: true
           build-cmd: cargo build-sbf --tools-version v1.56 --arch v3
           so-path: target/deploy/my_program.so
-          # Optional: watch LiteSVM tests before upload (off | warn | strict)
+          # Optional: publish an Anchor/Codama IDL and prefilled simulation examples
+          # idl-path: target/idl/my_program.json
+          # examples: |
+          #   Try exact match (995) | minimum_usdt=995
+          #   Try refusal (996) | minimum_usdt=996
+          # Optional: run your project's own test/verification command before upload
+          # verify-cmd: cargo test --locked
+          # report-path: target/draft-report.json
+          # Optional: watch crates.io LiteSVM tests before upload (off | warn | strict)
           # litesvm-check: warn
           # Optional: set a random 32-byte secret (`openssl rand -hex 32`) to
           # upgrade the same Program ID across commits and reclaim rent on PR close.
@@ -52,15 +67,13 @@ jobs:
           lease-key: ${{ secrets.DRAFT_PREVIEW_KEY }}
 ```
 
-### Faster repeat builds
+### Faster repeat Rust builds
 
-In v1.2.1 and later, `install-sbf: true` replaces the separate Solana CLI install for this native Rust build. On Linux x64, Draft verifies the downloaded archives and caches only `cargo-build-sbf` and platform tools v1.56. Each push still runs your build. Closing the PR skips setup.
-
-Keep `--tools-version v1.56 --arch v3` in the build command. If your workflow already installs a compiler or uses a prebuilt binary, leave `install-sbf` off. The option does not install Anchor or the full Solana CLI.
+On Linux x64, `install-sbf: true` verifies and caches `cargo-build-sbf` (Agave 4.4.2) and platform tools `v1.56`. Keep `--tools-version v1.56 --arch v3` in `build-cmd`. Leave `install-sbf` off when using a custom compiler (such as Crust, Rootbit, Rattle, or a prebuilt `.so`).
 
 ## Anchor programs
 
-This example builds one crate from the workspace root. Replace `my_prog` with your program name. It sets the literal `declare_id!` and the existing devnet entry in `Anchor.toml`, then calls Cargo directly. This keeps Anchor from replacing the reserved ID or passing a conflicting tools version.
+For Anchor workspaces, substitute `DRAFT_PROGRAM_ID` into `declare_id!` and `Anchor.toml`, build the crate directly with `cargo build-sbf`, and optionally emit an IDL and prefilled examples:
 
 ```yaml
       - uses: 0sumTX/draft-preview@v1
@@ -72,96 +85,184 @@ This example builds one crate from the workspace root. Replace `my_prog` with yo
             grep -Fq "declare_id!(\"$DRAFT_PROGRAM_ID\")" programs/my_prog/src/lib.rs
             cargo build-sbf --manifest-path programs/my_prog/Cargo.toml --tools-version v1.56 --arch v3
           so-path: target/deploy/my_prog.so
+          # idl-path: target/idl/my_prog.json
+          # examples: |
+          #   Try initialize | ix=initialize&fee_bps=30
           lease-key: ${{ secrets.DRAFT_PREVIEW_KEY }}
 ```
 
-## LiteSVM execution & binary receipts (v1.3)
+## Custom toolchains and verifiers (Crust, Mollusk, Python, Lean)
 
-In v1.3.0 and later, `litesvm-check` runs locked Rust tests for workspaces using crates.io LiteSVM (`0.11`–`0.18+`) with a temporary, observation-only Cargo path override and emits a machine-readable JSON receipt (`0tx.litesvm.receipt.v1`) alongside a concise PR summary:
+Draft deploys any valid sBPF v3+ `.so` binary and runs your project's own verification tooling before upload. You do not need `install-sbf` or a Rust Cargo workspace.
 
-- **Loaded vs. invoked deploy binary:** hashes every user-loaded `.so` in `add_program` and checks whether the deployed `so-path` binary was loaded and invoked in at least one transaction (`loaded_and_invoked`, `loaded_not_invoked`, or `not_loaded`).
-- **Confirmed issues vs. observations:** pre-program rejections behind bare `.is_err()` (such as `AlreadyProcessed`), unloaded/uninvoked deploy binaries, and signer-downgrade tests that still forward `is_signer` across a non-self CPI are reported as **confirmed** issues. Program errors behind bare `.is_err()` (decoded via workspace Rust error enums or an IDL) and unexecuted feature-gated Cargo `[[test]]` targets are reported as **observations** until compared against a baseline.
-- **PR regression diff (`litesvm-base` / `--base`):** compares against an approved baseline receipt to prioritize introduced regressions (`refusal_drift`, `cpi_privilege_escalation`, `test_coverage_regression`) and resolved fixes while collapsing unchanged existing findings.
+```yaml
+      - uses: 0sumTX/draft-preview@v1
+        with:
+          # Compile with your own toolchain (e.g., Crust sBPF v3 compiler)
+          build-cmd: python3 -m crustcli compile programs/launchpad.crust --out target/deploy/launchpad.so
+          so-path: target/deploy/launchpad.so
+          # Run your own verifier before deploy; Draft exports DRAFT_SO_PATH, DRAFT_SO_SHA256, DRAFT_REPORT_PATH
+          verify-cmd: python3 scripts/verify_launchpad.py --so "$DRAFT_SO_PATH" --report "$DRAFT_REPORT_PATH"
+          report-path: target/draft-report.json
+          # Optional: let reviewers simulate key instructions right from the PR comment
+          idl-path: idl/launchpad.json
+          examples: |
+            Try buy (1 SOL) | ix=buy&amount_lamports=1000000000
+            Try graduate | ix=graduate
+```
+
+If `verify-cmd` exits non-zero—or if `report-path` reports `status: "failed"` or `compute.status: "over_budget"`—Draft **skips deployment**, updates the PR comment with the concrete finding and reproduction command, and fails the check.
+
+Want offline verification only (for fork PRs, private code that must stay off devnet, or pre-deploy checks)? Set `mode: verify`. Draft runs `build-cmd`, `litesvm-check`, `verify-cmd`, and `report-path` with **zero devnet calls and zero secrets**, clearly reporting `Deployment: Skipped (offline verify mode)`.
+
+### Structured report contract (`0tx.draft.report.v1`)
+
+Have your existing test or verification script write JSON to `$DRAFT_REPORT_PATH` (up to 256 KiB, inside the workspace) to populate behavioral diffs, compute deltas, prior-finding fixes, findings, and reproduction commands in the PR comment:
+
+```json
+{
+  "schema": "0tx.draft.report.v1",
+  "suite": "launchpad-verify",
+  "status": "passed",
+  "headline": "All 12 launchpad invariants passed",
+  "summary": "Bonding curve, fee split and graduation matched baseline.",
+  "scope": "Crust verifier · LiteSVM · 0 skipped",
+  "binary_sha256": "<64-char sha256 of the tested .so>",
+  "checks": { "passed": 12, "failed": 0, "changed": 0, "skipped": 0, "total": 12 },
+  "behavior": {
+    "status": "matched",
+    "summary": "All 12 cases matched baseline outcomes"
+  },
+  "compute": {
+    "status": "improved",
+    "baseline_cu": 7285,
+    "candidate_cu": 1210,
+    "max_delta_cu": -6075,
+    "budget_cu": 2000
+  },
+  "reproduce": {
+    "command": "python3 scripts/verify_launchpad.py --so target/deploy/launchpad.so"
+  },
+  "limitations": ["Local LiteSVM state only; no mainnet token settlement"]
+}
+```
+
+- `status`: `passed` | `changed` | `failed` | `incomplete` | `skipped` (fail-closed: `checks.failed > 0`, `behavior.status == "failed"`, `compute.status == "over_budget"`, `compute.candidate_cu > compute.budget_cu`, `findings[].severity == "error"`, `previous_finding.status == "still_failing"`, or a non-zero `verify-cmd` exit overrides `passed` to `failed`; zero checks or skipped checks cannot pass cleanly; incomplete reports with changed cases remain `incomplete`; offline `verify` mode sets `status=verified` only when `verify-status=passed`).
+- `binary_sha256` (optional): cross-checked against the exact candidate `.so` digest. A mismatch degrades the report to `incomplete` so a stale report can never mark a new binary verified or claim repair.
+- `behavior.first_difference`: `{ "case", "expected", "observed", "impact" }` surfaces the first concrete regression or policy change directly in the comment headline.
+- `previous_finding`: `{ "status": "resolved" | "still_failing", "case", "commit" }` surfaces a resolved fix only when current matching candidate evidence and explicit case proof confirm the original failing check passed. Matching suite names, check counts, generic passing commands, or unrelated fixes do not clear a named finding, and unresolved findings are preserved across other failures, skips, and inconclusive runs.
+- `findings`: up to 10 `{ "severity": "error" | "warn" | "info", "title", "detail" }` entries.
+
+All fields are strictly validated and sanitized before rendering into GitHub Markdown.
+
+## Let reviewers try examples directly from the PR
+
+Set `idl-path` to publish an Anchor or Codama IDL (up to 512 KiB, inside the workspace, **public by default** even for private repositories). Add `examples` (up to 5 lines, `Label | query`) to place clickable prefilled links at the top of the PR comment:
+
+- **Single-instruction IDL:** `Try 995 (accepts exact quote) | minimum_usdt=995` opens `#idl?minimum_usdt=995` with the simulator expanded and prefilled.
+- **Multi-instruction IDL:** `Try buy (1 SOL) | ix=buy&amount_lamports=1000000000` opens the `buy` instruction simulator and prefills `amount_lamports`.
+
+Examples are validated against the uploaded IDL's top-level `instructions`. If `idl-path` is missing or the IDL upload fails, broken `Try` links are never emitted. Keep secrets and private data out of IDLs and example links.
+
+## LiteSVM execution & binary receipts
+
+For Rust Cargo workspaces using crates.io LiteSVM (`0.11`–`0.18+`), set `litesvm-check: warn` or `strict` (default `off`). Draft instruments a temporary, observation-only copy of LiteSVM during `cargo test --locked`, uploads the `0tx.litesvm.receipt.v1` receipt to your preview page (`#receipt-card`), and reports:
+
+- **Loaded vs. invoked deploy binary:** hashes every loaded `.so` in `add_program` and checks whether the exact `so-path` binary was loaded and invoked (`loaded_and_invoked`, `loaded_not_invoked`, or `not_loaded`).
+- **Confirmed issues vs. observations:** flags pre-program rejections behind bare `.is_err()` (such as `AlreadyProcessed`), uninvoked/unloaded deploy binaries, and CPI signer leaks in downgrade tests as **confirmed** issues; decodes custom program errors behind `.is_err()` and lists skipped feature-gated Cargo `[[test]]` targets as **observations**.
+- **Baseline diff (`litesvm-base`):** prioritizes introduced regressions and resolved fixes while collapsing existing baseline items.
 
 | Mode | Behavior |
 | --- | --- |
-| `off` (default) | Skip this check. |
-| `warn` | Report confirmed issues and observations and continue upload. |
-| `strict` | Stop before upload on confirmed issues (or introduced regressions when `litesvm-base` is set). Observations do not block. |
+| `off` (default) | Skip LiteSVM instrumentation. |
+| `warn` | Report confirmed issues and observations, upload receipt, and continue deployment. |
+| `strict` | Stop before upload on confirmed issues (or introduced regressions with `litesvm-base`), update the PR comment with the finding, and fail the check. |
 
-Both enabled modes run `cargo test --locked` in `working-directory` after the build. Keep compilation in `build-cmd`. Failed tests, unsupported workspaces, missing observations and changed upload bytes stop either mode.
-
-To run standalone without a devnet lease:
+Run locally without a lease:
 
 ```sh
 npx github:0sumTX/draft-preview litesvm --strict --so target/deploy/my_program.so --receipt receipt.json
 ```
 
-Pass `--base base-receipt.json` to diff against an approved baseline, `--idl target/idl/my_program.json` to decode custom error codes from an IDL, `--manifest-only` to audit Cargo `[[test]]` target execution in non-LiteSVM workspaces, or `-- <cargo test args>` to forward Cargo filters. The CLI exits `2` on blocking confirmed issues in `--strict` mode and `1` on failed tests or incomplete checks.
+## Review RPC tests on a fork PR (`mode: check`)
 
-Draft verifies structural anchors before patching a temporary copy of LiteSVM and leaves project tests, the registry source and lockfile unchanged. It never records transaction payloads, account data or secrets. Observing that a binary was loaded and invoked does not establish full branch coverage or protocol correctness.
-
-## Let reviewers try an instruction
-
-If you use the Anchor example above, install your project's Anchor CLI and append these commands to `build-cmd` to generate the IDL.
-
-```sh
-mkdir -p target/idl
-anchor idl build --program-name my_prog --out target/idl/my_prog.json
-```
-
-In v1.2.0 and later, add this line under `with` to publish the matching interface description (IDL). It is **public by default**, even for a private GitHub repository.
+For repositories that want automated source-only review of Solana Kit commitment-loop tests on **fork PRs**, keep a separate `pull_request_target` workflow that checks out only the trusted default branch and never runs fork code:
 
 ```yaml
-idl-path: target/idl/my_prog.json
+name: Draft test review
+on: pull_request_target
+permissions:
+  contents: read
+  pull-requests: write
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - uses: 0sumTX/draft-preview@v1
+        with:
+          mode: check
 ```
 
-The Action reads only the selected file after the build. It accepts an Anchor or Codama JSON file up to 512 KiB inside the checkout. A missing or invalid file stops the run before the binary upload. After the binary is live, the Action uploads the IDL even when the binary is unchanged. If the service refuses the IDL, the step fails and the PR comment reports that the program is live but the IDL upload failed.
+Keep this privileged workflow strictly separate from build/deploy workflows. Draft reads changed JS/TS test files through the GitHub API as text, verifies the TypeScript 5.9.3 parser SHA-256, and updates its own dedicated comment (`<!-- 0tx-draft-test-check -->`). Run locally on a fork branch with `npx github:0sumTX/draft-preview check --base upstream/main --repo owner/fork`.
 
-With one top-level instruction, **Simulate** opens its form. Share a link ending in `#idl?index=3` to fill an argument named `index`. Use only public example values. With multiple instructions, pick one from the list. Supply any required accounts, then click **Run Simulation** to inspect logs without sending a transaction. Nested Codama interfaces can be hosted but the simulator reads top-level instructions only. Omitting `idl-path` skips the upload and leaves any previously hosted IDL in place.
+## What the PR comment distinguishes
+
+Every PR gets **one persistent review comment** (`<!-- 0tx-draft-preview -->`) that updates in place across pushes, tracks `Runs (N)` and prior findings automatically, and reports **measured execution evidence** (never subjective confidence scores):
+
+| Section | What reviewers and agents see |
+| --- | --- |
+| **Top actions** | Applicable links for **Try preview** (plus prefilled simulation examples), **Verify result** (`#verify` / `#receipt-card`), and **Replay** (pinned run attempt + copyable command) |
+| **Findings** | Prioritized numbered list (`P0 · Blocking`, `P1 · Review`, `P2 · Note`) shown only when real issues, behavioral diffs, compute breaches, or warnings occur |
+| **Evidence** | Explicit **Ran**, **Changed**, **Verified** (on-chain ProgramData vs. upload-only vs. report binary hash match), and **Unchecked** scope on every run |
+| **Give to agent** | Collapsible Contributor and Reviewer instructions tailored to the exact finding or passing state, treating PR artifacts as untrusted data |
 
 ## Inputs
 
 | Input | Required | Default | Description |
 | --- | --- | --- | --- |
-| `so-path` | On deploy | `""` | Path to compiled sBPF v3 `.so` binary (relative to `working-directory` or absolute). |
-| `idl-path` | No | `""` | IDL JSON to publish after deployment. Relative paths resolve from `working-directory`. |
+| `so-path` | On deploy | `""` | Path to compiled sBPF v3+ `.so` binary (relative to `working-directory` or absolute). |
+| `idl-path` | No | `""` | Anchor or Codama IDL JSON to publish after deployment (up to 512 KiB, public by default). |
+| `examples` | No | `""` | Up to 5 newline-separated `Label \| query` prefilled simulation examples (requires `idl-path`). |
 | `build-cmd` | No | `""` | Shell command to build after reserving `DRAFT_PROGRAM_ID`. |
-| `litesvm-check` | No | `off` | Run locked LiteSVM (`0.11`–`0.18+`) tests with `warn` or `strict` before upload to emit an execution + binary receipt. |
+| `verify-cmd` | No | `""` | Shell command to run your project's own tests, replay, or verifier before upload. |
+| `report-path` | No | `""` | Path (relative to `working-directory`) to a `0tx.draft.report.v1` JSON report (up to 256 KiB). |
+| `litesvm-check` | No | `off` | Run locked crates.io LiteSVM (`0.11`–`0.18+`) tests (`off`, `warn`, or `strict`) and upload receipt. |
 | `litesvm-receipt` | No | `""` | Optional path (relative to `working-directory`) to save the `0tx.litesvm.receipt.v1` JSON receipt. |
-| `litesvm-base` | No | `""` | Optional path to a baseline receipt JSON for PR regression comparison. |
-| `install-sbf` | No | `false` | Set up the cached sBPF compiler for `build-cmd` on Linux x64. Requires Cargo and rustup. |
-| `working-directory` | No | `.` | Working directory for `build-cmd`, `so-path` and `idl-path`. |
+| `litesvm-base` | No | `""` | Optional path to a baseline LiteSVM receipt JSON for PR regression comparison. |
+| `install-sbf` | No | `false` | Install and cache `cargo-build-sbf` and platform tools `v1.56` on Linux x64. |
+| `working-directory` | No | `.` | Working directory for `build-cmd`, `verify-cmd`, `so-path`, `idl-path`, and `report-path`. |
 | `max-bytes` | No | server default | Reserve size upper bound in bytes (smaller values reserve less pool rent). |
 | `pad-to-max-bytes` | No | `false` | Zero-pad `.so` up to `max-bytes` so small upgrades avoid devnet data extension. |
-| `expected-sha256` | No | `""` | Expected digest of the final upload bytes (including padding). |
-| `lease-key` | No | `""` | Optional 16+ char secret (AES-256-GCM) to persist lease state across commits for in-place upgrades and early close. |
-| `mode` | No | `auto` | `auto` (close when PR closes, else deploy), `deploy`, or `close`. |
-| `comment` | No | `true` | Post/update a sticky PR comment (`pull-requests: write`). |
-| `github-token` | No | `${{ github.token }}` | Token for PR comments and encrypted artifact restore on deploy or close. |
+| `expected-sha256` | No | `""` | Expected 64-char SHA-256 of the final upload bytes (including padding). |
+| `lease-key` | No | `""` | Optional 16+ char secret (AES-256-GCM) to persist lease state across commits and reclaim rent on PR close. |
+| `mode` | No | `auto` | `auto` (close on PR close, else deploy), `deploy`, `verify` (offline only), `close`, or `check` (fork source review). |
+| `comment` | No | `true` | Post/update the sticky PR comment (`pull-requests: write`). |
+| `github-token` | No | `${{ github.token }}` | Token for PR comments, PR file reads in `check` mode, and encrypted lease artifact restore. |
+| `app-slug` | No | `github-actions` | GitHub App slug for matching comments in `check` mode when using an app installation token. |
 | `api-url` | No | `https://0tx.io` | Override 0tx API base URL. |
 
 ## Outputs
 
-`lease-id`, `program-id`, `preview-url`, `explorer-url`, `deploy-tx-url`, `deploy-kind`, `binary-sha256`, `upload-verification`, `litesvm-status`, `expires-at`, `status`, `recovered-sol`.
+`lease-id`, `program-id`, `preview-url`, `explorer-url`, `receipt-url`, `deploy-tx-url`, `deploy-kind`, `binary-sha256`, `upload-verification`, `onchain-verified`, `litesvm-status`, `verify-status`, `expires-at`, `status`, `recovered-sol`.
 
-Use `preview-url` to link a deployed or unchanged program from another step. Closing a lease leaves it empty.
-
-## One-command CLI (zero dependencies)
-
-Use Node 20 or later. The local build below needs `cargo-build-sbf` on your path.
+## One-command CLI (zero dependencies, Node >= 20)
 
 ```sh
-# Run locked LiteSVM tests and emit an execution + binary receipt
-npx github:0sumTX/draft-preview litesvm --strict --so target/deploy/my_program.so --receipt receipt.json
-
 # Deploy or upgrade in place (saves lease credential to .draft-lease.json)
 npx github:0sumTX/draft-preview deploy target/deploy/my_program.so --build "cargo build-sbf --tools-version v1.56 --arch v3"
 
-# Host Anchor/Codama IDL publicly with CORS
-npx github:0sumTX/draft-preview idl target/idl/my_program.json
+# Verify live on-chain devnet ProgramData SHA-256 against the active lease
+npx github:0sumTX/draft-preview verify
 
-# Request one drip for a deployed lease, subject to Drip limits
+# Host Anchor/Codama IDL or LiteSVM receipt on the preview page
+npx github:0sumTX/draft-preview idl target/idl/my_program.json
+npx github:0sumTX/draft-preview receipt target/receipt.json
+
+# Run LiteSVM execution & binary check locally
+npx github:0sumTX/draft-preview litesvm --strict --so target/deploy/my_program.so --receipt receipt.json
+
+# Request one devnet drip for a deployed lease, subject to Drip limits
 npx github:0sumTX/draft-preview fund-tester <devnet-wallet-address>
 
 # Extend up to 30 days or close early to reclaim rent
@@ -169,17 +270,12 @@ npx github:0sumTX/draft-preview extend
 npx github:0sumTX/draft-preview close
 ```
 
-The CLI retries `428 pow_required` once before expiry. It reports funding only with a `devnet_tx` signature for the requested devnet address and [Drip amount](https://0tx.io/drip/v1/stats). On `delivery_pending`, 0tx retries the transfer. Check the balance before requesting again.
+## Security and upload integrity
 
-## Upload integrity
-
-The CLI and Action hash the exact upload bytes (including optional padding) and send `X-Expected-Sha256`. A matching `X-Verified-Sha256` on HTTP 202 is reported as `server-verified`. An absent echo is reported as `status-only` for compatibility with older servers; an unchanged deployment is `unchanged-status-only`. A present but invalid echo, rejected upload, or missing/mismatching final `binary_sha256` fails the operation without automatic upload retry.
-
-For reproducible builds, supply the digest of the final upload payload, including any padding. The CLI accepts `--expected-sha256 <64 hex characters>`. The Action accepts `expected-sha256` and exposes `upload-verification`.
-
-With a prebuilt file and an expected digest, the Action checks the bytes before lease lookup or reservation and again before upload. A build using `build-cmd` can depend on `DRAFT_PROGRAM_ID`, so the Action reserves first and checks the completed build. A matching digest adds **Matched expected SHA-256** to the PR comment. Omitting the digest skips the comparison with an earlier build.
-
-These checks compare local bytes with service-reported hashes; they do not establish independent on-chain identity, build reproducibility, provenance, or formal correctness. On acknowledgement or status mismatch, inspect the lease before any manual retry.
+- **Isolated secrets & OIDC tokens:** `GH_TOKEN`, `GITHUB_TOKEN`, `LEASE_KEY`, `LEASE_FILE`, `LEASE_ENC_FILE`, `ACTIONS_ID_TOKEN_REQUEST_URL`, and `ACTIONS_ID_TOKEN_REQUEST_TOKEN` are stripped from the environment of `build-cmd`, `verify-cmd`, and `litesvm-check`.
+- **Same-repo lease protection:** encrypted lease artifacts (`AES-256-GCM`) are only restored from the same repository (`head_repository_id == GITHUB_REPOSITORY_ID`) and scrubbed in an `if: always()` step. Keep `lease-key` off untrusted fork workflows.
+- **Digest & on-chain checks:** uploads send `X-Expected-Sha256`, validate `X-Verified-Sha256` (`server-verified`), poll until `deployed` with matching `binary_sha256`, and query `/draft/v1/programs/:id/verify` to confirm live devnet `ProgramData` bytes. A digest mismatch fails closed without automatic retry.
+- **No false claims:** upload and on-chain byte checks confirm byte identity; they do not establish source provenance or full protocol correctness.
 
 ## Install as an Agent Skill
 
@@ -189,6 +285,6 @@ npx skills add 0sumTX/draft-preview
 
 ## Examples
 
-In the [swap PR](https://github.com/0sumTX/draft-preview-demo/pull/3#issuecomment-7885209730), choose **Simulate**. Click **Run Simulation** with a minimum of `995`, then try `996`. The first matches the quote and succeeds. The second exceeds it and fails as expected.
-
-In [PR #2](https://github.com/0sumTX/draft-preview-demo/pull/2), choose **Simulate**. Run `check_score` with `42` and then `43`. Only the second score should beat the record. Check the comment for the current lease expiry.
+- **Live Swap PR:** [PR #3](https://github.com/0sumTX/draft-preview-demo/pull/3#issuecomment-7885209730) · [Try on 0tx.io/draft#github](https://0tx.io/draft#github) — test `995` (passes) vs `996` (`BelowMinimum`) in the browser with no wallet.
+- **In-place upgrade & rent recovery:** [PR #1](https://github.com/0sumTX/draft-preview-demo/pull/1) — deployed, upgraded on the same Program ID, and reclaimed `0.084823075` devnet SOL on close.
+- **Prefilled Rootbit preview:** [PR #5](https://github.com/0sumTX/draft-preview-demo/pull/5) — fixed-quote simulation built with Rootbit.

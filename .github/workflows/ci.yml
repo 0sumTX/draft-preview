@@ -16,4 +16,4 @@ jobs:
       - uses: actions/setup-node@v6
         with:
           node-version: 24
-      - run: node --check lib.mjs && node --check index.mjs && node --check litesvm.mjs && node --check cli.mjs && node --test lib.test.mjs
+      - run: node --check lib.mjs && node --check index.mjs && node --check litesvm.mjs && node --check cli.mjs && node --check report.mjs && node --test *.test.mjs
