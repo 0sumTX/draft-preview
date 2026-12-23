@@ -50,7 +50,7 @@ Commands:
     --base <ref>            Compare changed tests with the branch point (e.g. upstream/main)
     --repo <owner/repo>     Link to the exact lines in the fork at HEAD
   fund-tester <pubkey>      Request one devnet drip per deployed lease (shares drip limits)
-  extend                    Extend the active lease (up to 30 days from now)
+  extend                    Renew a deployed free lease in its final 72 hours (twice per ID)
   status                    Show current lease status, fronted rent, and links
   close                     Close the lease early, reclaim devnet SOL rent, and delete local lease file
 

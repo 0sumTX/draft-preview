@@ -20,7 +20,9 @@ Start with the [complete workflow](https://github.com/0sumTX/draft-preview#quick
     lease-key: ${{ secrets.DRAFT_PREVIEW_KEY }} # optional: upgrades same ID & reclaims rent on PR close
 ```
 
-New free previews from this Action default to **72 hours from reservation**. Check `expires-at` for the deadline. Reusing an ID does not restart the clock. Rerun after expiry to get a new ID. The CLI keeps the regular API term. One-off prebuilt uploads reserve the exact file size. Source builds and reusable IDs keep the server ceiling unless you set `max-bytes`.
+New free previews from this Action default to **72 hours from reservation**. Check `expires-at` for the deadline. Reusing an ID does not restart the clock. Rerun after expiry to get a new ID. The CLI keeps the regular API term.
+
+A deployed free lease can renew twice for seven days each in the final 72 hours of each term. Previous renewals count. Existing expiry dates stand. Check `free_extensions_remaining` and `next_extension_at` in [lease status](https://0tx.io/draft/llms.txt). An upgrade does not reset either limit. One-off prebuilt uploads reserve the exact file size. Source builds and reusable IDs keep the server ceiling unless you set `max-bytes`.
 
 ### Opt-in capabilities
 
@@ -53,7 +55,7 @@ npx github:0sumTX/draft-preview check --base upstream/main --repo owner/fork
 # Request one devnet drip for a deployed lease, subject to Drip limits
 npx github:0sumTX/draft-preview fund-tester <devnet-wallet-address>
 
-# Extend lease (up to 30 days) or close early to reclaim rent
+# Renew a deployed lease in its final 72 hours or close early to reclaim rent
 npx github:0sumTX/draft-preview extend
 npx github:0sumTX/draft-preview close
 ```

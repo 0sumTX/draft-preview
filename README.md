@@ -220,6 +220,8 @@ Every PR gets **one persistent review comment** (`<!-- 0tx-draft-preview -->`) t
 
 New free previews from this Action default to **72 hours from reservation**. Check `expires-at` for the deadline. Reusing an ID does not restart the clock. Rerun after expiry to get a new ID. The CLI keeps the regular API term.
 
+A deployed free lease can renew twice for seven days each in the final 72 hours of each term. Previous renewals count. Existing expiry dates stand. Check `free_extensions_remaining` and `next_extension_at` in [lease status](https://0tx.io/draft/llms.txt). An upgrade does not reset either limit.
+
 ## Inputs
 
 | Input | Required | Default | Description |
@@ -270,7 +272,7 @@ npx github:0sumTX/draft-preview litesvm --strict --so target/deploy/my_program.s
 # Request one devnet drip for a deployed lease, subject to Drip limits
 npx github:0sumTX/draft-preview fund-tester <devnet-wallet-address>
 
-# Extend up to 30 days or close early to reclaim rent
+# Renew a deployed lease in its final 72 hours or close early to reclaim rent
 npx github:0sumTX/draft-preview extend
 npx github:0sumTX/draft-preview close
 ```
