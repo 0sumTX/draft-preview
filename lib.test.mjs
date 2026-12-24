@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -463,14 +463,17 @@ test("a missing LiteSVM check never uploads a binary in strict mode", async (t) 
   assert.equal(requests.length, 0);
 });
 
-test("the native Rust quick starts request the same sBPF v3 tools the Action caches", () => {
+test("both quick starts match the installer and automatic and custom builds use the cached sBPF v3 tools", () => {
   const read = (file) => readFileSync(new URL(file, import.meta.url), "utf8");
   const version = read("action.yml").match(/download\/(v[\d.]+)\/platform-tools-linux-x86_64/)[1];
   for (const file of ["README.md", "SKILL.md"]) {
     const workflow = read(file).split("```yaml")[1].split("```")[0];
-    assert.match(workflow, /install-sbf: true/, file);
-    assert.ok(workflow.includes(`build-cmd: cargo build-sbf --tools-version ${version} --arch v3`), file);
+    assert.equal(workflow.trim(), read("draft-preview.yml").trim(), file);
   }
+  const custom = read("README.md").split("## Custom workflow")[1].split("```yaml")[1].split("```")[0];
+  assert.match(custom, /install-sbf: true/);
+  assert.ok(custom.includes("build-cmd: cargo build-sbf --tools-version " + version + " --arch v3"));
+  assert.ok(read("program.mjs").includes('"--tools-version", "' + version + '", "--arch", "v3"'));
 });
 
 const receipt = { network: "devnet", devnet_address: LEASE.program_id, sol: 0.1, devnet_tx: "2".repeat(88) };
@@ -820,6 +823,95 @@ async function deployFixture(t, { unchanged = false, leaseStatus = {}, rejectIdl
   return { requests, reservations, comments, deploy, file, apiUrl, run, outputs, hash, project, setPrHeadSha: (sha) => { currentPrHeadSha = sha; } };
 }
 
+async function automaticBuildFixture(t) {
+  const fixture = await deployFixture(t);
+  const project = realpathSync(fixture.project);
+  const manifest = join(project, "Cargo.toml");
+  const source = join(project, "lib.rs");
+  writeFileSync(manifest, "");
+  writeFileSync(source, 'declare_id!("11111111111111111111111111111111");\n');
+  const pkg = {
+    manifest_path: manifest,
+    targets: [{ name: "sample", crate_types: ["cdylib", "lib"], src_path: source }],
+    dependencies: [{ name: "anchor-lang" }],
+  };
+  const configure = (packages) => writeFileSync(join(project, "meta.json"), JSON.stringify({ packages }));
+  configure([pkg]);
+  writeFileSync(join(project, "cargo"), "#!" + process.execPath + "\n" + [
+    'const fs = require("node:fs");',
+    'const args = process.argv.slice(2);',
+    'if (process.env.GH_TOKEN || process.env.LEASE_KEY || process.env.ACTIONS_ID_TOKEN_REQUEST_TOKEN) process.exit(7);',
+    'if (args[0] === "metadata") { console.log(fs.readFileSync("meta.json", "utf8")); process.exit(0); }',
+    'if (args[0] !== "build-sbf" || args[args.indexOf("--arch")+1] !== "v3") process.exit(8);',
+    'const out = args[args.indexOf("--sbf-out-dir")+1];',
+    'fs.mkdirSync(out, { recursive: true });',
+    'const source = fs.readFileSync("lib.rs", "utf8");',
+    'if (process.env.DRAFT_PROGRAM_ID && !source.includes(process.env.DRAFT_PROGRAM_ID)) process.exit(9);',
+    'if (process.env.FAIL_BUILD) process.exit(1);',
+    'fs.writeFileSync(out + "/sample.so", Buffer.alloc(Number(process.env.BYTES || 8192)));',
+    'fs.appendFileSync("builds", (process.env.DRAFT_PROGRAM_ID || "measure") + "\\n");',
+  ].join("\n"), { mode: 0o755 });
+  const env = {
+    PATH: project + ":" + process.env.PATH, SO_PATH: "", GITHUB_ACTIONS: "true",
+    LEASE_FILE: join(project, "auto.json"), LEASE_KEY: "test-auto-build-key", GH_TOKEN: "not-for-cargo",
+    ACTIONS_ID_TOKEN_REQUEST_TOKEN: "not-for-cargo",
+  };
+  return { ...fixture, configure, pkg, source, env };
+}
+
+test("zero-input preview sizes the build before reserving and compiles with the leased ID", async (t) => {
+  const { run, env, reservations, project, source, requests } = await automaticBuildFixture(t);
+  const original = readFileSync(source, "utf8");
+  await run("prepare", env);
+  assert.deepEqual(reservations, [{ agent: "0tx-draft-preview-action", body: { max_bytes: 196608 } }]);
+  await run("deploy", env);
+  assert.ok(requests.includes("PUT /"));
+  assert.equal(readFileSync(source, "utf8"), original);
+  await run("prepare", env);
+  assert.equal(reservations.length, 1);
+  assert.equal(readFileSync(join(project, "builds"), "utf8").trim().split("\n").length, 2);
+  await assert.rejects(run("deploy", { ...env, FAIL_BUILD: "yes" }), /build-sbf/);
+  assert.equal(readFileSync(source, "utf8"), original);
+});
+
+test("automatic sizing allows larger programs, refuses oversize builds and never reserves on a broken build", async (t) => {
+  const { run, env, project, reservations } = await automaticBuildFixture(t);
+  for (const [bytes, cap] of [[196608, 196608], [196609, 524288], [524289, 2097152]]) {
+    await run("prepare", { ...env, BYTES: String(bytes), LEASE_FILE: join(project, "lease-" + bytes) });
+    assert.equal(reservations.at(-1).body.max_bytes, cap);
+  }
+  await assert.rejects(run("prepare", { ...env, BYTES: "2097153" }), /2 MiB/);
+  await assert.rejects(run("prepare", { ...env, FAIL_BUILD: "yes" }), /build-sbf/);
+  assert.equal(reservations.length, 3);
+});
+
+test("automatic discovery will not guess between programs or deploy an unrelated Rust library", async (t) => {
+  const { env, run, pkg, configure, reservations } = await automaticBuildFixture(t);
+  configure([pkg, { ...pkg, targets: [{ ...pkg.targets[0], name: "other" }], manifest_path: join(pkg.manifest_path, "..", "other", "Cargo.toml") }]);
+  await assert.rejects(run("prepare", env), /multiple Solana programs.*working-directory/i);
+  configure([{ ...pkg, dependencies: [] }]);
+  await assert.rejects(run("prepare", env), /no Solana program/i);
+  assert.deepEqual(reservations, []);
+});
+
+test("automatic renewal is opt-in and runs once on an eligible successful PR update", async (t) => {
+  const leaseStatus = { expires_at: LEASE.expires_at, free_extensions_remaining: 1, next_extension_at: "2000-01-01T00:00:00.000Z" };
+  const { run, requests } = await deployFixture(t, { unchanged: true, leaseStatus });
+  const env = { PR_NUMBER: "9", LEASE_KEY: "test-auto-renew-key" };
+  await run("deploy", env);
+  assert.ok(!requests.includes("POST /extend"));
+  await run("deploy", { ...env, AUTO_RENEW: "true" });
+  assert.equal(requests.filter(r => r === "POST /extend").length, 1);
+});
+
+test("automatic renewal skips a closed window and exhausted renewals", async (t) => {
+  for (const [n, date] of [[1, LEASE.expires_at], [0, null]]) {
+    const { run, requests } = await deployFixture(t, { leaseStatus: { free_extensions_remaining: n, next_extension_at: date } });
+    await run("deploy", { PR_NUMBER: "9", LEASE_KEY: "test-auto-renew-key", AUTO_RENEW: "true" });
+    assert.ok(!requests.includes("POST /extend"));
+  }
+});
+
 test("Action reserves exactly a one-off prebuilt upload and preserves source builds, reusable leases and explicit caps", async (t) => {
   const { run, project, reservations } = await deployFixture(t);
   for (const [name, options, body] of [
@@ -1154,6 +1246,25 @@ test("uploadAndWait requires a matching final status hash even after a valid ech
       assert.deepEqual(methods, ["GET", "PUT", "GET"]);
     }
   }
+});
+
+test("init installs the complete PR workflow once without replacing an existing workflow", async (t) => {
+  const cwd = mkdtempSync(join(tmpdir(), "draft-init-"));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  const cli = fileURLToPath(new URL("./cli.mjs", import.meta.url));
+  const init = () => promisify(execFile)(process.execPath, [cli, "init"], { cwd });
+  await promisify(execFile)("git", ["init", "--quiet"], { cwd });
+  const output = join(cwd, ".github/workflows/draft-preview.yml");
+  await init();
+  const template = readFileSync(output, "utf8");
+  assert.ok(template.includes("0sumTX/draft-preview/.github/workflows/preview.yml@v1"));
+  assert.ok(template.includes("id-token: write"));
+  assert.doesNotMatch(template, /secrets|my_program|pull_request_target/);
+  await init();
+  assert.equal(readFileSync(output, "utf8"), template);
+  writeFileSync(output, "existing: custom\n");
+  await assert.rejects(init(), /already exists/);
+  assert.equal(readFileSync(output, "utf8"), "existing: custom\n");
 });
 
 test("cli deploy refreshes a renewed lease file without reserving a replacement", async (t) => {

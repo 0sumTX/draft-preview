@@ -9,8 +9,8 @@
  *   npx github:0sumTX/draft-preview close
  */
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, readFileSync, realpathSync, unlinkSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
@@ -28,10 +28,12 @@ import {
 
 const USAGE = `0tx draft CLI — Solana devnet previews & verification with 0 SOL (https://0tx.io/draft)
 
-New free CLI leases last one day and cannot renew. Upload within one hour to keep the ID.
+Free CLI leases last 7 days with --max-bytes 65536 or less, otherwise 1 day. No renewals.
+Upload within one hour to keep the ID.
 GitHub Action previews start with seven days and support two seven-day renewals.
 
 Commands:
+  init                      Add .github/workflows/draft-preview.yml to this repository
   deploy <program.so>       Reserve (or reuse) a devnet lease, deploy/upgrade .so, verify on-chain, print links
     --build "<cmd>"         Run build command after reserving DRAFT_PROGRAM_ID
     --idl <path.json>       Upload Anchor/Codama IDL JSON after deploy
@@ -110,6 +112,26 @@ async function main() {
   const { cmd, arg, flags } = parseArgs(rawArgs);
   if (!cmd || flags.h || flags.help || cmd === "help") {
     console.log(USAGE);
+    return;
+  }
+
+  if (cmd === "init") {
+    assert(rawArgs.length === 1, "Usage: init");
+    const root = realpathSync(execFileSync("git", ["rev-parse", "--show-toplevel"], { encoding: "utf8" }).trim());
+    const dir = resolve(root, ".github", "workflows");
+    for (const path of [resolve(root, ".github"), dir]) {
+      if (!existsSync(path)) mkdirSync(path);
+      assert(realpathSync(path) === path, "Refusing to install through a symlink");
+    }
+    const target = resolve(dir, "draft-preview.yml");
+    const template = readFileSync(new URL("./draft-preview.yml", import.meta.url), "utf8");
+    if (existsSync(target)) {
+      assert(realpathSync(target) === target && readFileSync(target, "utf8") === template, "A different .github/workflows/draft-preview.yml already exists. Keeping it unchanged.");
+      console.log("Draft preview workflow already installed.");
+      return;
+    }
+    writeFileSync(target, template, { flag: "wx" });
+    console.log("Added .github/workflows/draft-preview.yml. Commit it to enable public devnet previews on same-repo PRs.");
     return;
   }
 

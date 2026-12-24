@@ -1,0 +1,12 @@
+name: Draft preview
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, closed]
+permissions:
+  contents: read
+  actions: read
+  pull-requests: write
+  id-token: write
+jobs:
+  preview:
+    uses: 0sumTX/draft-preview/.github/workflows/preview.yml@v1

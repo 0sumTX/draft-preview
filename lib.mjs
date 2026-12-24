@@ -92,7 +92,7 @@ async function poll(label, check, { timeoutMs = 240_000, intervalMs = 3_000, sle
 const programsBase = (apiUrl) => `${apiUrl.replace(/\/+$/, "")}/draft/v1/programs`;
 const authHeader = (lease) => ({ authorization: `Bearer ${lease.lease_secret}` });
 
-export async function prepareLease({ apiUrl = "https://0tx.io", existingLease, maxBytes, githubAction = false, fetchImpl = fetch } = {}) {
+export async function prepareLease({ apiUrl = "https://0tx.io", existingLease, maxBytes, measureCap, githubAction = false, fetchImpl = fetch } = {}) {
   const base = programsBase(apiUrl);
   if (existingLease) {
     const saved = validateLease(existingLease);
@@ -107,6 +107,7 @@ export async function prepareLease({ apiUrl = "https://0tx.io", existingLease, m
       if (!(err instanceof HttpError && err.status === 404)) throw err;
     }
   }
+  maxBytes ??= measureCap?.();
   const body = maxBytes ? { max_bytes: maxBytes } : {};
   const headers = { "content-type": "application/json" };
   if (githubAction) headers["user-agent"] = "0tx-draft-preview-action";

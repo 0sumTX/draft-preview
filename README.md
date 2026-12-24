@@ -1,23 +1,37 @@
 # Draft — Solana PR Previews & Verification
 
-Open a pull request and get **one continuously updated review comment**: live Solana devnet preview with 0 SOL, on-chain bytecode verification, runnable simulation examples, optional project verification checks (tests, behavioral diffs, compute changes, LiteSVM receipts), and agent review guidance.
+[**Add Draft to GitHub →**](https://0tx.io/draft#github) · [View the workflow](./draft-preview.yml)
+
+Commit one workflow. Draft builds your Solana program, deploys it to devnet for 0 SOL and posts one preview link on the pull request. Push a change and the same comment and program ID update. Close the PR and Draft reclaims the rent.
 
 [See Draft catch a double fee in PR #7](https://github.com/0sumTX/draft-preview-demo/pull/7#issuecomment-8009121220) · [Try the 995/996 swap](https://0tx.io/draft#github) · [Quick start](#quick-start-copy-into-githubworkflowsdraft-previewyml) · [Custom verifiers & Crust](#custom-toolchains-and-verifiers-crust-mollusk-python-lean)
 
-**Zero secrets to start.** No funded CI wallet, RPC key, or 0tx account required. Draft fronts the devnet rent and reclaims it automatically. New free Action previews start with **seven days**. [Small builds get priority](#preview-capacity-and-renewals).
-
-- **Deploy & verify on-chain:** runs your `build-cmd` with `DRAFT_PROGRAM_ID`, uploads any sBPF v3+ `.so`, checks upload SHA-256, and queries live devnet `ProgramData` verification.
-- **Let reviewers try examples:** pass `idl-path` plus optional `examples` to put one-click prefilled simulation links directly in the PR comment (no wallet, no tokens moved).
-- **Bring your own verifier or test suite:** pass `verify-cmd` and an optional `report-path` (`0tx.draft.report.v1`) for behavioral diffs, compute budgets, and reproducible findings—or enable `litesvm-check` for crates.io LiteSVM workspaces.
-- **Honest status every push:** clearly distinguishes **Deployed**, **Verified on-chain**, **Tested**, **Changed**, **Failed**, **Incomplete**, and **Skipped**, and updates the same comment on failures, fixes, and PR close.
-
-## Set up with a coding agent
-
-Paste this prompt into Claude Code, Cursor, or Codex inside your Solana program repository:
-
-> Add https://github.com/0sumTX/draft-preview to this repo for same-repo PRs. Adapt the build command and .so path, start without secrets, and optionally wire our verification command, IDL or example inputs. Show me the diff before publishing an interface or pushing.
-
 ## Quick start (copy into `.github/workflows/draft-preview.yml`)
+
+[Choose a repository](https://0tx.io/draft#github) and commit the prefilled workflow on GitHub. Or run `npx github:0sumTX/draft-preview init` inside your repo and commit the file it creates. No 0tx account, wallet, RPC key or repository secret required.
+
+```yaml
+name: Draft preview
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, closed]
+permissions:
+  contents: read
+  actions: read
+  pull-requests: write
+  id-token: write
+jobs:
+  preview:
+    uses: 0sumTX/draft-preview/.github/workflows/preview.yml@v1
+```
+
+**What runs** — One Solana Rust program per repo works out of the box, including standard Anchor and Pinocchio programs. Draft looks for a Cargo `cdylib` with a Solana, Anchor or Pinocchio dependency. It builds sBPF v3, supplies `DRAFT_PROGRAM_ID`, temporarily substitutes a literal `declare_id!` in the library, restores the source and checks the uploaded binary against devnet ProgramData. In a multi-program workspace, set `with.working-directory` under the `preview` job to one program directory. An ambiguous selection stops before reservation.
+
+**What you share** — The compiled program and preview are public, even for a private repo. The workflow skips forks and Dependabot. GitHub must allow Actions, the listed permissions and the external workflow. GitHub issues a short-lived identity token so Draft can restore the encrypted lease for this PR. Successful updates during the final 72 hours can renew it [up to twice](#renew-a-pr-preview). Idle PRs expire.
+
+## Custom workflow
+
+Use the standalone `0sumTX/draft-preview@v1` step after checkout for a custom verifier, another build system, or an IDL with runnable simulation examples. With no inputs it can discover and build one Solana Rust program on Linux x64. Standalone runs use fresh IDs unless you set `lease-key`.
 
 Replace `my_program.so` with your program's filename. Works with zero secrets out of the box on branches in the same repository. Only use a `lease-key` secret on branches whose authors you trust.
 
@@ -228,19 +242,20 @@ New free previews start at reservation. [Check live capacity and limits](https:/
 | --- | --- | --- | --- | --- |
 | Action with a cap up to 192 KiB | 7 days | 10 | 20 | 50 reserved slots first, then 100 shared |
 | Action with a larger cap | 7 days | 5 | 20 | 100 shared |
-| Direct CLI, API or MCP | 1 day | 2 | 4 | 100 shared |
+| Direct CLI, API or MCP with a cap up to 64 KiB | 7 days | 2 | 4 | 100 shared |
+| Direct CLI, API or MCP with a larger cap | 1 day | 2 | 4 | 100 shared |
 
 Draft checks the same IP counters against the incoming request’s limits. Closing an ID frees an active slot and still counts toward the rolling 24-hour limit. Each reservation needs available devnet rent. Hourly cleanup can reclaim IDs with zero completed uploads after 72 hours for the Action or one hour for direct clients.
 
-**The requested cap determines priority.** One-off prebuilt uploads use the file size automatically. Source builds and reusable IDs default to 512 KiB. Set `max-bytes: 196608` before reserving if the program and later upgrades fit in 192 KiB. For larger builds request up to `max-bytes: 2097152` (2 MiB). An existing ID keeps its cap.
+**The requested cap determines priority.** For a week on a direct deployment, reserve with `--max-bytes 65536` in the CLI or `{"max_bytes":65536}` in the API. Direct reservations always use shared slots. One-off prebuilt uploads use the file size automatically. Automatic builds measure the program before reserving and choose the first cap that fits (192 KiB, 512 KiB or 2 MiB). Custom source builds and reusable prebuilt previews default to 512 KiB. Set `max-bytes: 196608` before reserving if the program and later upgrades fit in 192 KiB. For larger builds request up to `max-bytes: 2097152` (2 MiB). An existing ID keeps its cap.
 
 ### Renew a PR preview
 
-A deployed free Action preview can renew twice, each time in the last 72 hours before expiry. Each renewal adds seven days to the booked expiry. Direct free leases cannot renew. Pushing a commit keeps the current deadline and renewal count when the Action reuses an ID.
+A deployed free Action preview can renew twice, each time in the last 72 hours before expiry. Each renewal adds seven days to the booked expiry. Direct free leases cannot renew. The quick start automatically requests one renewal on a successful update in that window. There is no background timer. The standalone Action only does this with both `auto-renew: true` and `lease-key`.
 
-Use `mode: extend` on the same PR with the original `lease-key`. This requires the encrypted artifact saved at deployment. The Action reports the new deadline in the job summary and outputs, leaving the build and review comment alone. The next deployment refreshes the comment. If Draft refuses a renewal, the step fails without reserving another ID.
+For manual renewal with the [custom workflow](#custom-workflow), use `mode: extend` on the same PR with the original `lease-key`. This requires the encrypted artifact saved at deployment. The Action reports the new deadline in the job summary and outputs, leaving the build and review comment alone. The next deployment refreshes the comment. If Draft refuses a renewal, the step fails without reserving another ID.
 
-To let a maintainer request a renewal by applying the `draft-extend` label, add `labeled` to the quick start’s `pull_request.types`. Keep the same-repo and Dependabot checks. Replace the preview job’s `if` with this condition so unrelated labels do nothing.
+To let a maintainer request a renewal by applying the `draft-extend` label, add `labeled` to the custom workflow’s `pull_request.types`. Keep the same-repo and Dependabot checks. Replace the preview job’s `if` with this condition so unrelated labels do nothing.
 
 ```yaml
 if: >-
@@ -259,7 +274,7 @@ mode: ${{ github.event.action == 'labeled' && 'extend' || 'auto' }}
 
 | Input | Required | Default | Description |
 | --- | --- | --- | --- |
-| `so-path` | On deploy | `""` | Path to compiled sBPF v3+ `.so` binary (relative to `working-directory` or absolute). |
+| `so-path` | Custom builds | automatic | Path to compiled sBPF v3+ `.so` binary (relative to `working-directory` or absolute). |
 | `idl-path` | No | `""` | Anchor or Codama IDL JSON to publish after deployment (up to 512 KiB, public by default). |
 | `examples` | No | `""` | Up to 5 newline-separated `Label \| query` prefilled simulation examples (requires `idl-path`). |
 | `build-cmd` | No | `""` | Shell command to build after reserving `DRAFT_PROGRAM_ID`. |
@@ -268,12 +283,13 @@ mode: ${{ github.event.action == 'labeled' && 'extend' || 'auto' }}
 | `litesvm-check` | No | `off` | Run locked crates.io LiteSVM (`0.11`–`0.18+`) tests (`off`, `warn`, or `strict`) and upload receipt. |
 | `litesvm-receipt` | No | `""` | Optional path (relative to `working-directory`) to save the `0tx.litesvm.receipt.v1` JSON receipt. |
 | `litesvm-base` | No | `""` | Optional path to a baseline LiteSVM receipt JSON for PR regression comparison. |
-| `install-sbf` | No | `false` | Install and cache `cargo-build-sbf` and platform tools `v1.56` on Linux x64. |
+| `install-sbf` | No | `auto` | On for automatic builds. Set `true` to install and cache `cargo-build-sbf` and platform tools `v1.56` on Linux x64. |
 | `working-directory` | No | `.` | Working directory for `build-cmd`, `verify-cmd`, `so-path`, `idl-path`, and `report-path`. |
-| `max-bytes` | No | automatic | One-off prebuilt uploads use the file size. Source builds and reusable IDs default to 512 KiB. Request up to 2 MiB at reservation. |
+| `max-bytes` | No | automatic | Automatic builds select 192 KiB, 512 KiB or 2 MiB. One-off prebuilt uploads use the file size. Custom source builds and reusable prebuilt previews default to 512 KiB. |
 | `pad-to-max-bytes` | No | `false` | Zero-pad `.so` up to `max-bytes` so small upgrades avoid devnet data extension. |
 | `expected-sha256` | No | `""` | Expected 64-char SHA-256 of the final upload bytes (including padding). |
 | `lease-key` | No | `""` | Optional 16+ char secret (AES-256-GCM) to persist lease state across commits and reclaim rent on PR close. |
+| `auto-renew` | No | `false` | Attempt one available free renewal on a successful persistent PR run in its renewal window. |
 | `mode` | No | `auto` | `auto` (close on PR close, else deploy), `deploy`, `verify` (offline only), `extend` (renew a saved PR preview), `close`, or `check` (fork source review). |
 | `comment` | No | `true` | Post/update the sticky PR comment (`pull-requests: write`). |
 | `github-token` | No | `${{ github.token }}` | Token for PR comments, PR file reads in `check` mode, and encrypted lease artifact restore. |
@@ -284,7 +300,7 @@ mode: ${{ github.event.action == 'labeled' && 'extend' || 'auto' }}
 
 `lease-id`, `program-id`, `preview-url`, `explorer-url`, `receipt-url`, `deploy-tx-url`, `deploy-kind`, `binary-sha256`, `upload-verification`, `onchain-verified`, `litesvm-status`, `verify-status`, `expires-at`, `free-extensions-remaining`, `next-extension-at`, `status`, `recovered-sol`.
 
-After deployment or renewal, `expires-at` is the live deadline. `free-extensions-remaining` includes zero when exhausted. `next-extension-at` is the ISO-8601 time from which renewal is available. These values describe the lease. A zero-secret run saves no credential for GitHub to renew it. Missing renewal data leaves the corresponding outputs empty. A successful `mode: extend` returns `status: extended`.
+After deployment or renewal, `expires-at` is the live deadline. `free-extensions-remaining` includes zero when exhausted. `next-extension-at` is the ISO-8601 time from which renewal is available. These values describe the lease. A standalone run without `lease-key` saves no credential for GitHub to renew it. Missing renewal data leaves the corresponding outputs empty. A successful `mode: extend` returns `status: extended`.
 
 For deployment costs, compare `binary-bytes` (including `padding-bytes`) with `lease-max-bytes` (upload ceiling) and `onchain-bytes` (verified program capacity, excluding loader metadata). Fresh deployments allocate the upload size. An upgrade can retain additional space. `rent-fronted-sol` estimates devnet rent from the uploaded size. `recovered-sol` reports rent returned on close.
 

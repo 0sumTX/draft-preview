@@ -1,0 +1,49 @@
+name: Draft preview
+on:
+  workflow_call:
+    inputs:
+      working-directory:
+        type: string
+        default: "."
+
+jobs:
+  preview:
+    if: >-
+      github.event_name == 'pull_request' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.pull_request.user.login != 'dependabot[bot]' &&
+      contains(fromJSON('["opened","synchronize","reopened","closed"]'), github.event.action)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    concurrency:
+      group: draft-preview-${{ github.event.pull_request.number }}
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: write
+      id-token: write
+    steps:
+      - name: Get this PR's lease key
+        id: lease
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
+        with:
+          script: |
+            const token = await core.getIDToken("https://0tx.io/draft/github/lease/" + context.payload.pull_request.number);
+            const response = await fetch("https://0tx.io/draft/v1/github/lease-key", {
+              method: "POST", headers: { authorization: "Bearer " + token }, redirect: "error", signal: AbortSignal.timeout(15000),
+            });
+            if (!response.ok) throw new Error("Draft could not verify this PR (HTTP " + response.status + "). Check id-token: write and retry.");
+            const { lease_key } = await response.json();
+            if (typeof lease_key !== "string" || !/^[\w-]{43}$/.test(lease_key)) throw new Error("Draft returned an invalid PR key");
+            core.setSecret(lease_key);
+            core.setOutput("key", lease_key);
+      - uses: actions/checkout@v6
+        if: github.event.action != 'closed'
+        with:
+          persist-credentials: false
+      - uses: 0sumTX/draft-preview@v1
+        with:
+          working-directory: ${{ inputs.working-directory }}
+          lease-key: ${{ steps.lease.outputs.key }}
+          auto-renew: true

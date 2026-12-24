@@ -21,6 +21,7 @@ import {
   validateLease,
   verifyProgram,
 } from "./lib.mjs";
+import { automaticCap, buildProgram } from "./program.mjs";
 import { MAX_REPORT_BYTES, parseDraftReport, parseExamples, reconcileVerification } from "./report.mjs";
 
 const [command] = process.argv.slice(2);
@@ -244,7 +245,8 @@ async function main() {
   const reportPath = envStr("REPORT_PATH");
   const examplesRaw = envRaw("EXAMPLES");
   const check = envStr("LITESVM_CHECK", "off");
-  const input = envStr("SO_PATH");
+  let input = envStr("SO_PATH");
+  const automatic = !input && !buildCmd && (command === "prepare" || command === "deploy");
   const ctx = runContext();
   let commentPublished = false;
 
@@ -295,12 +297,13 @@ async function main() {
 
   let maxBytes;
   let expectedSha256;
-  const checkPrebuilt = command === "prepare" && !buildCmd;
+  const checkPrebuilt = command === "prepare" && !buildCmd && !automatic;
   try {
     maxBytes = envOptionalInt("MAX_BYTES");
     expectedSha256 = envStr("EXPECTED_SHA256") || undefined;
     if (command !== "close") assert(["off", "warn", "strict"].includes(check), "litesvm-check must be off, warn or strict");
-    if (command === "deploy" || checkPrebuilt) assert(input, "so-path input is required for deploy");
+    if (!automatic && (command === "deploy" || command === "prepare")) assert(input, "so-path input is required for custom builds");
+    if (automatic) assert(!expectedSha256, "Provide so-path when pinning expected-sha256");
   } catch (err) {
     if (command !== "close") {
       await publishFailure({ failedStage: "prepare", failureReason: err instanceof Error ? err.message : String(err) });
@@ -308,6 +311,18 @@ async function main() {
     throw err;
   }
 
+  const buildEnv = { ...process.env };
+  for (const secretKey of [
+    "GH_TOKEN",
+    "GITHUB_TOKEN",
+    "LEASE_KEY",
+    "LEASE_FILE",
+    "LEASE_ENC_FILE",
+    "ACTIONS_ID_TOKEN_REQUEST_URL",
+    "ACTIONS_ID_TOKEN_REQUEST_TOKEN",
+  ]) {
+    delete buildEnv[secretKey];
+  }
   let paddingBytes = 0;
   function readBinary() {
     const file = resolve(workDir, input);
@@ -340,6 +355,7 @@ async function main() {
       }
       const existing = readExistingLease(leaseFile, encFile, leaseKey);
       const { lease, created } = await prepareLease({
+        measureCap: automatic ? () => automaticCap(workDir, buildEnv) : undefined,
         apiUrl, existingLease: existing, maxBytes, githubAction: process.env.GITHUB_ACTIONS === "true",
       });
       maskSecret(lease.lease_secret);
@@ -409,21 +425,16 @@ async function main() {
       assert(lease, "Run prepare before deploy");
     }
 
-    const buildEnv = { ...process.env };
     if (lease) buildEnv.DRAFT_PROGRAM_ID = lease.program_id;
-    for (const secretKey of [
-      "GH_TOKEN",
-      "GITHUB_TOKEN",
-      "LEASE_KEY",
-      "LEASE_FILE",
-      "LEASE_ENC_FILE",
-      "ACTIONS_ID_TOKEN_REQUEST_URL",
-      "ACTIONS_ID_TOKEN_REQUEST_TOKEN",
-    ]) {
-      delete buildEnv[secretKey];
-    }
 
-    if (buildCmd) {
+    if (automatic) {
+      try {
+        input = buildProgram(workDir, buildEnv);
+      } catch (err) {
+        await publishFailure({ failedStage: "build", failureReason: err instanceof Error ? err.message : String(err) });
+        throw err;
+      }
+    } else if (buildCmd) {
       console.log(lease ? `Building program for DRAFT_PROGRAM_ID=${lease.program_id}...` : "Building program...");
       const child = spawnSync("bash", ["-euo", "pipefail", "-c", buildCmd], {
         cwd: workDir,
@@ -704,7 +715,7 @@ async function main() {
       throw err;
     }
     console.log(`Upload integrity: ${uploaded.uploadVerification}`);
-    const terms = leaseTerms(uploaded.status, lease.expires_at);
+    let terms = leaseTerms(uploaded.status, lease.expires_at);
 
     const onchainVerification = await verifyProgram({
       apiUrl,
@@ -763,6 +774,16 @@ async function main() {
       } catch (err) {
         receiptError = err;
         console.log(`::warning::Test receipt upload failed: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    }
+    const now = Date.now();
+    if (envBool("AUTO_RENEW") && leaseKey && resolvePrNumber() && !idlError && terms.nextExtensionAt
+        && Date.parse(terms.nextExtensionAt) <= now && now < Date.parse(terms.expiresAt)) {
+      try {
+        terms = leaseTerms(await extendLease({ apiUrl, lease }));
+        console.log("Draft renewed the preview through " + terms.expiresAt);
+      } catch (err) {
+        console.log("::warning::Preview deployed. Check lease status before retrying renewal. " + err.message);
       }
     }
     const explorer = uploaded.status.explorer ?? `https://explorer.solana.com/address/${lease.program_id}?cluster=devnet`;
