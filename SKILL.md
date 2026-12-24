@@ -3,7 +3,7 @@ name: draft-preview
 description: Deploy, verify, and review Solana programs on devnet with 0 SOL in GitHub Actions or via CLI (0tx.io/draft). Use when setting up Solana devnet PR previews, prefilled simulation examples, custom verification reports, LiteSVM receipts, or funding a devnet tester wallet.
 ---
 
-# 0tx draft — Solana PR Previews & Verification (GitHub Action + CLI)
+# Draft for GitHub
 
 Deploy, verify on-chain, and review Solana sBPF v3+ programs on devnet with **0 SOL, no funded CI wallet, no RPC key, and no 0tx account**, backed by [0tx.io/draft](https://0tx.io/draft).
 
@@ -28,7 +28,7 @@ jobs:
 
 For a workspace with multiple program crates, choose one using `with.working-directory` under the `preview` job. For another toolchain, custom checks or a public IDL, use the [standalone Action](https://github.com/0sumTX/draft-preview#custom-workflow) after checkout. It needs `lease-key` for persistence and `auto-renew: true` to renew automatically.
 
-New free Action previews start with seven days. [Check live limits](https://0tx.io/draft/v1/info). An Action reservation capped at 192 KiB or less gets first access to 50 reserved slots, then the 100 shared slots. The active limit per IP is 10 for small Action requests and 5 for larger ones. Both allow 20 starts per rolling 24 hours. Direct CLI, API and MCP leases get seven days for caps up to 64 KiB (`max_bytes: 65536`), otherwise one day. Both use shared slots with 2 active, 4 starts and no free renewals. IP counters are shared. IDs with zero uploads qualify for hourly cleanup after 72 hours for the Action or one hour for direct clients.
+New free Action previews start with seven days. [Check live limits](https://0tx.io/draft/v1/info). Of 500 slots, 400 are reserved for GitHub Action previews capped at 192 KiB or less. Those previews can also use the 100 shared slots. Every reservation needs available devnet rent. The active limit per IP is 10 for small Action requests and 5 for larger ones. Both allow 20 starts per rolling 24 hours. Direct CLI, API and MCP leases get seven days for caps up to 64 KiB (`max_bytes: 65536`), otherwise one day. Both use shared slots with 2 active, 4 starts and no free renewals. IP counters are shared. IDs with zero uploads qualify for hourly cleanup after 72 hours for the Action or one hour for direct clients.
 
 One-off prebuilt previews use the file size. Automatic builds select 192 KiB, 512 KiB or 2 MiB after measuring the program. Custom source builds and reusable prebuilt previews default to 512 KiB. Set `max-bytes: 196608` for priority if this build and future upgrades fit, or request up to `2097152` bytes (2 MiB) before reserving. An existing ID keeps its cap.
 

@@ -1,4 +1,4 @@
-# Draft — Solana PR Previews & Verification
+# Draft for GitHub
 
 [**Add Draft to GitHub →**](https://0tx.io/draft#github) · [View the workflow](./draft-preview.yml)
 
@@ -236,16 +236,16 @@ Every PR gets **one persistent review comment** (`<!-- 0tx-draft-preview -->`) t
 
 ## Preview capacity and renewals
 
-New free previews start at reservation. [Check live capacity and limits](https://0tx.io/draft/v1/info).
+Draft has a [500-lease ceiling](https://0tx.io/draft/v1/info). Small GitHub Action previews use reserved slots first, then share the remaining pool. Each reservation needs available devnet rent. The term starts at reservation.
 
 | Reservation | Initial term | Active per IP | New IDs per IP in 24 hours | Pool |
 | --- | --- | --- | --- | --- |
-| Action with a cap up to 192 KiB | 7 days | 10 | 20 | 50 reserved slots first, then 100 shared |
+| Action with a cap up to 192 KiB | 7 days | 10 | 20 | 400 reserved slots first, then 100 shared |
 | Action with a larger cap | 7 days | 5 | 20 | 100 shared |
 | Direct CLI, API or MCP with a cap up to 64 KiB | 7 days | 2 | 4 | 100 shared |
 | Direct CLI, API or MCP with a larger cap | 1 day | 2 | 4 | 100 shared |
 
-Draft checks the same IP counters against the incoming request’s limits. Closing an ID frees an active slot and still counts toward the rolling 24-hour limit. Each reservation needs available devnet rent. Hourly cleanup can reclaim IDs with zero completed uploads after 72 hours for the Action or one hour for direct clients.
+Draft checks the same IP counters against the incoming request’s limits. Closing an ID frees an active slot and still counts toward the rolling 24-hour limit. Hourly cleanup can reclaim IDs with zero completed uploads after 72 hours for the Action or one hour for direct clients.
 
 **The requested cap determines priority.** For a week on a direct deployment, reserve with `--max-bytes 65536` in the CLI or `{"max_bytes":65536}` in the API. Direct reservations always use shared slots. One-off prebuilt uploads use the file size automatically. Automatic builds measure the program before reserving and choose the first cap that fits (192 KiB, 512 KiB or 2 MiB). Custom source builds and reusable prebuilt previews default to 512 KiB. Set `max-bytes: 196608` before reserving if the program and later upgrades fit in 192 KiB. For larger builds request up to `max-bytes: 2097152` (2 MiB). An existing ID keeps its cap.
 
