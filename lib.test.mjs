@@ -466,11 +466,17 @@ test("a missing LiteSVM check never uploads a binary in strict mode", async (t) 
 test("both quick starts match the installer and automatic and custom builds use the cached sBPF v3 tools", () => {
   const read = (file) => readFileSync(new URL(file, import.meta.url), "utf8");
   const version = read("action.yml").match(/download\/(v[\d.]+)\/platform-tools-linux-x86_64/)[1];
-  for (const file of ["README.md", "SKILL.md"]) {
+  const readme = read("README.md");
+  assert.ok(readme.includes("## Add Draft"));
+  assert.ok(readme.includes("npx github:0sumTX/draft-preview init"));
+  assert.ok(readme.includes("GUIDE.md#custom-workflow"));
+  for (const file of ["GUIDE.md", "SKILL.md"]) {
     const workflow = read(file).split("```yaml")[1].split("```")[0];
     assert.equal(workflow.trim(), read("draft-preview.yml").trim(), file);
   }
-  const custom = read("README.md").split("## Custom workflow")[1].split("```yaml")[1].split("```")[0];
+  const custom = read("GUIDE.md").split("## Custom workflow")[1].split("```yaml")[1].split("```")[0];
+  assert.ok(custom.includes("id-token: write") && custom.includes("actions: read"));
+  assert.ok(custom.includes("types: [opened, synchronize, reopened, closed]"));
   assert.match(custom, /install-sbf: true/);
   assert.ok(custom.includes("build-cmd: cargo build-sbf --tools-version " + version + " --arch v3"));
   assert.ok(read("program.mjs").includes('"--tools-version", "' + version + '", "--arch", "v3"'));
@@ -729,7 +735,7 @@ test("formatComment includes sticky marker and renders deployed, upgraded, and c
   assert.ok(closed.startsWith(COMMENT_MARKER));
   assert.match(closed, /reclaimed \*\*0\.084823 devnet SOL\*\*/);
   for (const comment of [deployed, closed]) {
-    assert.match(comment, /github\.com\/0sumTX\/draft-preview#quick-start[^"]*">Add Draft to your repo/);
+    assert.match(comment, /github\.com\/0sumTX\/draft-preview#add-draft">Add Draft to your repo/);
     assert.doesNotMatch(comment, /Simulate/);
   }
 });
@@ -2833,4 +2839,52 @@ globalThis.fetch = async (url, options = {}) => {
   assert.match(saved.body, /## Draft · Verification passed/);
   assert.match(saved.body, /Draft by 0txio/);
   assert.doesNotMatch(saved.body, /Reviewed by 0txio/);
+});
+
+test("standalone PRs restore one encrypted lease on a fresh runner and close it on merge", async (t) => {
+  const { run, project, reservations, requests } = await deployFixture(t);
+  const { directIdentity } = await import("./lib.mjs");
+  const env = {
+    ACTIONS_ID_TOKEN_REQUEST_URL: "https://test.actions.githubusercontent.com/id?api=1",
+    ACTIONS_ID_TOKEN_REQUEST_TOKEN: "fixture", PR_NUMBER: "9",
+    GITHUB_WORKFLOW_REF: "a/b/.github/workflows/preview.yml@refs/pull/9/merge",
+  };
+  const exchange = async (url, init) => {
+    assert.equal(init.redirect, "error");
+    if (init.method === "GET") {
+      assert.equal(new URL(url).searchParams.get("audience"), "https://0tx.io/draft/github/direct/9");
+      return jsonRes({ value: "test-jwt" });
+    }
+    assert.equal(url, "https://0tx.io/draft/v1/github/lease-key");
+    assert.equal(init.headers.authorization, "Bearer test-jwt");
+    return jsonRes({ lease_key: "a".repeat(43) });
+  };
+  const initial = await directIdentity(env, exchange);
+  const enc = join(project, "lease.enc.json");
+  const file = join(project, "temporary.json");
+  const step = { LEASE_KEY: initial.key, LEASE_FILE: file, LEASE_ENC_FILE: enc, PR_NUMBER: "9" };
+  for (const revision of ["first", "second"]) {
+    writeFileSync(join(project, "test.so"), revision);
+    await run("prepare", step);
+    await run("deploy", step);
+    rmSync(file);
+    assert.ok(!readFileSync(enc, "utf8").includes(LEASE.lease_secret));
+  }
+  const merged = await directIdentity({ ...env, GITHUB_WORKFLOW_REF: env.GITHUB_WORKFLOW_REF.replace("pull/9/merge","heads/main") }, exchange);
+  assert.deepEqual(merged, initial);
+  await run("close", { ...step, LEASE_KEY: merged.key });
+  assert.equal(reservations.length, 1);
+  assert.deepEqual(requests.filter(r => r === "PUT /" || r === "DELETE /"), ["PUT /", "PUT /", "DELETE /"]);
+});
+
+test("standalone identity avoids third-party APIs and stops on failed identity exchange", async () => {
+  const { directIdentity } = await import("./lib.mjs");
+  const env = { PR_NUMBER: "9", ACTIONS_ID_TOKEN_REQUEST_URL: "https://test.actions.githubusercontent.com/token",
+    ACTIONS_ID_TOKEN_REQUEST_TOKEN: "fixture", GITHUB_WORKFLOW_REF: "a/b/.github/workflows/a.yml@refs/pull/9/merge" };
+  for (const change of [{ API_URL: "https://other.example" }, { PR_NUMBER: "" }, { ACTIONS_ID_TOKEN_REQUEST_URL: undefined, ACTIONS_ID_TOKEN_REQUEST_TOKEN: undefined }]) {
+    assert.equal(await directIdentity({ ...env, ...change }, () => assert.fail("unexpected request")), null);
+  }
+  for (const response of [jsonRes({}, 503), jsonRes({ lease_key: "invalid" })]) {
+    await assert.rejects(directIdentity(env, async (_, init) => init.method === "GET" ? jsonRes({value:"test"}) : response), /Draft could not/);
+  }
 });

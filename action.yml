@@ -1,6 +1,6 @@
-name: "Deploy Solana Devnet Preview"
+name: "Draft — Solana PR Previews"
 author: "0tx"
-description: "Solana PR previews and review checks on devnet with 0 SOL via 0tx.io/draft: on-chain verification, runnable examples, custom verifiers, and auto rent reclaim."
+description: "Deploy a Solana program to devnet from a pull request. Reviewers get a live preview link. No wallet or repository secrets required."
 branding:
   icon: "upload-cloud"
   color: "black"
@@ -63,7 +63,7 @@ inputs:
     required: false
     default: ""
   lease-key:
-    description: "Optional 16+ char secret (e.g. secrets.DRAFT_PREVIEW_KEY) to persist encrypted lease state across PR commits for in-place upgrades and early close."
+    description: "Optional 16+ character secret overriding automatic PR persistence via GitHub OIDC (id-token: write and actions: read)."
     required: false
     default: ""
   auto-renew:
@@ -225,12 +225,26 @@ runs:
         echo 'afdad6e0672942b00d69fc51ebde0d182c9b9ed21e078357fcedb50f921dae2d  platform-tools.tar.bz2' | sha256sum -c -
         tar -xjf platform-tools.tar.bz2 -C draft-sbf/v1.56/platform-tools
 
+    - name: Resolve standalone PR lease identity
+      id: identity
+      if: >-
+        inputs.lease-key == '' &&
+        contains(fromJSON('["deploy","close","extend"]'), steps.ctx.outputs.mode) &&
+        github.event_name == 'pull_request' &&
+        github.event.pull_request.head.repo.full_name == github.repository &&
+        github.event.pull_request.user.login != 'dependabot[bot]'
+      shell: bash
+      env:
+        API_URL: ${{ inputs.api-url }}
+        PR_NUMBER: ${{ github.event.pull_request.number }}
+      run: node "$GITHUB_ACTION_PATH/index.mjs" identity
+
     - name: Restore encrypted lease artifact
-      if: (steps.ctx.outputs.mode == 'deploy' || steps.ctx.outputs.mode == 'close' || steps.ctx.outputs.mode == 'extend') && inputs.lease-key != ''
+      if: (steps.ctx.outputs.mode == 'deploy' || steps.ctx.outputs.mode == 'close' || steps.ctx.outputs.mode == 'extend') && (inputs.lease-key != '' || steps.identity.outputs.key != '')
       shell: bash
       env:
         GH_TOKEN: ${{ inputs.github-token }}
-        STATE_NAME: ${{ steps.ctx.outputs.state-name }}
+        STATE_NAME: ${{ steps.identity.outputs.state-name || steps.ctx.outputs.state-name }}
         ENC_FILE: ${{ steps.ctx.outputs.enc-file }}
       run: |
         artifact_id=$(gh api -X GET "repos/$GITHUB_REPOSITORY/actions/artifacts" -f name="$STATE_NAME" --paginate --slurp \
@@ -259,7 +273,7 @@ runs:
       env:
         API_URL: ${{ inputs.api-url }}
         LEASE_ENC_FILE: ${{ steps.ctx.outputs.enc-file }}
-        LEASE_KEY: ${{ inputs.lease-key }}
+        LEASE_KEY: ${{ inputs.lease-key || steps.identity.outputs.key }}
         PR_NUMBER: ${{ github.event.pull_request.number }}
       run: node "$GITHUB_ACTION_PATH/index.mjs" extend
 
@@ -271,7 +285,7 @@ runs:
         API_URL: ${{ inputs.api-url }}
         LEASE_FILE: ${{ steps.ctx.outputs.lease-file }}
         LEASE_ENC_FILE: ${{ steps.ctx.outputs.enc-file }}
-        LEASE_KEY: ${{ inputs.lease-key }}
+        LEASE_KEY: ${{ inputs.lease-key || steps.identity.outputs.key }}
         COMMENT: ${{ inputs.comment }}
         GH_TOKEN: ${{ inputs.github-token }}
         PR_NUMBER: ${{ github.event.pull_request.number }}
@@ -285,7 +299,7 @@ runs:
         API_URL: ${{ inputs.api-url }}
         LEASE_FILE: ${{ steps.ctx.outputs.lease-file }}
         LEASE_ENC_FILE: ${{ steps.ctx.outputs.enc-file }}
-        LEASE_KEY: ${{ inputs.lease-key }}
+        LEASE_KEY: ${{ inputs.lease-key || steps.identity.outputs.key }}
         MAX_BYTES: ${{ inputs.max-bytes }}
         WORKING_DIRECTORY: ${{ inputs.working-directory }}
         BUILD_CMD: ${{ inputs.build-cmd }}
@@ -307,10 +321,10 @@ runs:
         node "$GITHUB_ACTION_PATH/index.mjs" prepare
 
     - name: Save encrypted lease artifact
-      if: steps.ctx.outputs.mode == 'deploy' && steps.prepare.outputs.created == 'true' && inputs.lease-key != ''
+      if: steps.ctx.outputs.mode == 'deploy' && steps.prepare.outputs.created == 'true' && (inputs.lease-key != '' || steps.identity.outputs.key != '')
       uses: actions/upload-artifact@v6
       with:
-        name: ${{ steps.ctx.outputs.state-name }}
+        name: ${{ steps.identity.outputs.state-name || steps.ctx.outputs.state-name }}
         path: ${{ steps.ctx.outputs.enc-file }}
         retention-days: 30
         if-no-files-found: error
@@ -325,7 +339,7 @@ runs:
         LEASE_FILE: ${{ steps.ctx.outputs.lease-file }}
         LEASE_ENC_FILE: ${{ steps.ctx.outputs.enc-file }}
         AUTO_RENEW: ${{ inputs.auto-renew }}
-        LEASE_KEY: ${{ inputs.lease-key }}
+        LEASE_KEY: ${{ inputs.lease-key || steps.identity.outputs.key }}
         WORKING_DIRECTORY: ${{ inputs.working-directory }}
         BUILD_CMD: ${{ inputs.build-cmd }}
         VERIFY_CMD: ${{ inputs.verify-cmd }}

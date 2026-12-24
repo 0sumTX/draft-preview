@@ -385,7 +385,7 @@ const fmtUtc = (iso) => {
 };
 
 export const OIDC_AUDIENCE = "https://0tx.io/draft/github";
-const INSTALL_URL = "https://github.com/0sumTX/draft-preview#quick-start-copy-into-githubworkflowsdraft-previewyml";
+const INSTALL_URL = "https://github.com/0sumTX/draft-preview#add-draft";
 const EVIDENCE_RE = /<!--\s*draft-evidence-v1\s+(\{[^\n]*?\})\s*-->/;
 
 const VALID_FINDING_SOURCES = new Set(["report", "litesvm", "verify_cmd"]);
@@ -1418,6 +1418,27 @@ export function formatComment(report) {
 
   out.push("", footerLine(report, { runs }));
   return out.join("\n");
+}
+
+export async function directIdentity(env, fetchImpl = fetch) {
+  const { ACTIONS_ID_TOKEN_REQUEST_URL: requestUrl, ACTIONS_ID_TOKEN_REQUEST_TOKEN: requestToken, PR_NUMBER: pr } = env;
+  if (!/^https:\/\/0tx\.io\/?$/.test(env.API_URL || "https://0tx.io") || !/^[1-9]\d*$/.test(pr)
+    || (!requestUrl && !requestToken)) return null;
+  // A broken exchange must not silently reserve a second program.
+  const failure = "Draft could not restore PR identity. Check id-token: write and retry before reserving.";
+  const file = env.GITHUB_WORKFLOW_REF?.split("@refs/")[0];
+  assert(file && /^https:\/\/[\w.-]+\.actions\.githubusercontent\.com\//i.test(requestUrl), failure);
+  const jwt = await requestGithubOidcToken({
+    requestUrl, requestToken, audience: "https://0tx.io/draft/github/direct/" + pr, fetchImpl,
+  });
+  assert(jwt, failure);
+  const response = await fetchImpl("https://0tx.io/draft/v1/github/lease-key", {
+    method: "POST", headers: { authorization: "Bearer " + jwt }, redirect: "error", signal: AbortSignal.timeout(15000),
+  });
+  const key = response.ok && (await response.json().catch(() => null))?.lease_key;
+  assert(typeof key === "string" && /^[\w-]{43}$/.test(key), failure);
+  const tag = createHash("sha256").update(file).digest("hex").slice(0, 16);
+  return { key, "state-name": `0tx-draft-lease-pr-${pr}-direct-${tag}` };
 }
 
 /** Requests a short-lived GitHub Actions OIDC JWT bound to 0tx's Draft GitHub audience. */

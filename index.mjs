@@ -8,6 +8,7 @@ import {
   checkBinaryHash,
   closeLease,
   decryptLease,
+  directIdentity,
   encryptLease,
   extendLease,
   formatComment,
@@ -25,7 +26,7 @@ import { automaticCap, buildProgram } from "./program.mjs";
 import { MAX_REPORT_BYTES, parseDraftReport, parseExamples, reconcileVerification } from "./report.mjs";
 
 const [command] = process.argv.slice(2);
-assert(["prepare", "deploy", "verify", "close", "extend"].includes(command), "usage: index.mjs prepare|deploy|verify|close|extend");
+assert(["identity", "prepare", "deploy", "verify", "close", "extend"].includes(command), "usage: index.mjs identity|prepare|deploy|verify|close|extend");
 
 const envStr = (k, fallback = "") => (process.env[k] ?? fallback).trim();
 const envRaw = (k, fallback = "") => process.env[k] ?? fallback;
@@ -222,6 +223,16 @@ const verifyActionStatusFor = (verifyStatus) =>
       : verifyStatus;
 
 async function main() {
+  if (command === "identity") {
+    const identity = await directIdentity(process.env);
+    if (identity) {
+      maskSecret(identity.key);
+      setOutputs(identity);
+    } else {
+      console.log("::warning::One-off Draft preview. Each push reserves a new ID and rent returns on expiry. To reuse the program and close it on merge, grant id-token: write and actions: read in your GitHub workflow and include the closed event. You can also provide a lease-key instead of OIDC.");
+    }
+    return;
+  }
   const apiUrl = envStr("API_URL", "https://0tx.io");
   const leaseFile = envStr("LEASE_FILE");
   const encFile = envStr("LEASE_ENC_FILE");
@@ -382,7 +393,7 @@ async function main() {
   if (command === "close") {
     const lease = readExistingLease(leaseFile, encFile, leaseKey);
     if (!lease) {
-      console.log("No saved preview lease to close.");
+      console.log("No saved preview lease to close. No rent reclaimed by this run. Any outstanding one-off previews expire automatically.");
       setOutputs({ status: "none" });
       return;
     }
