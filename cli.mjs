@@ -28,13 +28,16 @@ import {
 
 const USAGE = `0tx draft CLI — Solana devnet previews & verification with 0 SOL (https://0tx.io/draft)
 
+New free CLI leases last one day and cannot renew. Upload within one hour to keep the ID.
+GitHub Action previews start with seven days and support two seven-day renewals.
+
 Commands:
   deploy <program.so>       Reserve (or reuse) a devnet lease, deploy/upgrade .so, verify on-chain, print links
     --build "<cmd>"         Run build command after reserving DRAFT_PROGRAM_ID
     --idl <path.json>       Upload Anchor/Codama IDL JSON after deploy
     --receipt <path.json>   Upload LiteSVM execution receipt JSON (0tx.litesvm.receipt.v1) after deploy
     --expected-sha256 <hex> Verify local and uploaded bytes match an exact 64-char SHA-256 digest
-    --max-bytes <int>       Upload cap for a new ID in bytes (default 1048576, maximum 2097152)
+    --max-bytes <int>       Upload cap for a new ID in bytes (default 524288, maximum 2097152)
     --pad                   Zero-pad .so to --max-bytes
   verify                    Check live on-chain ProgramData SHA-256 against the active lease
   idl <path.json>           Upload Anchor/Codama IDL JSON to the active lease (hosted publicly with CORS)
@@ -50,7 +53,7 @@ Commands:
     --base <ref>            Compare changed tests with the branch point (e.g. upstream/main)
     --repo <owner/repo>     Link to the exact lines in the fork at HEAD
   fund-tester <pubkey>      Request one devnet drip per deployed lease (shares drip limits)
-  extend                    Renew a deployed free lease in its final 72 hours (twice per ID)
+  extend                    Renew a deployed free Action lease in its final 72 hours (twice per ID)
   status                    Show current lease status, fronted rent, and links
   close                     Close the lease early, reclaim devnet SOL rent, and delete local lease file
 
@@ -127,7 +130,7 @@ async function main() {
 
     const existing = readLeaseFile(leasePath);
     const { lease, created } = await prepareLease({ apiUrl, existingLease: existing, maxBytes });
-    if (created || !existsSync(leasePath)) {
+    if (created || lease.expires_at !== existing?.expires_at || !existsSync(leasePath)) {
       writeFileSync(leasePath, JSON.stringify(lease, null, 2) + "\n", { mode: 0o600 });
     }
     console.log(created ? `Reserved new lease ${lease.id} (${lease.program_id})` : `Reusing lease ${lease.id} (${lease.program_id})`);

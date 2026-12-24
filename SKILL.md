@@ -20,11 +20,11 @@ Start with the [complete workflow](https://github.com/0sumTX/draft-preview#quick
     lease-key: ${{ secrets.DRAFT_PREVIEW_KEY }} # optional: upgrades same ID & reclaims rent on PR close
 ```
 
-New free previews from this Action default to **72 hours from reservation**. Check `expires-at` for the deadline. Reusing an ID does not restart the clock. Rerun after expiry to get a new ID. The CLI keeps the regular API term.
+New free Action previews start with seven days. [Check live limits](https://0tx.io/draft/v1/info). An Action reservation capped at 192 KiB or less gets first access to 50 reserved slots, then the 100 shared slots. The active limit per IP is 10 for small Action requests and 5 for larger ones. Both allow 20 starts per rolling 24 hours. Direct CLI, API and MCP leases get one day, 2 active and 4 starts, with no free renewals. IP counters are shared. IDs with zero uploads qualify for hourly cleanup after 72 hours for the Action or one hour for direct clients.
 
-A deployed free lease can renew twice for seven days each in the final 72 hours of each term. Previous renewals count. Existing expiry dates stand. Check `free_extensions_remaining` and `next_extension_at` in [lease status](https://0tx.io/draft/llms.txt). An upgrade does not reset either limit.
+One-off prebuilt previews use the file size. Source builds and reusable IDs default to 512 KiB. Set `max-bytes: 196608` for priority if this build and future upgrades fit, or request up to `2097152` bytes (2 MiB) before reserving. An existing ID keeps its cap.
 
-One-off prebuilt Action previews default to the uploaded file size. Source builds and reusable IDs default to 1 MiB. For a larger build, set `max-bytes: 2097152` in the Action or `--max-bytes 2097152` in the CLI before reserving. Existing IDs keep their original cap across pushes and renewals.
+Check `expires-at`, `free-extensions-remaining` and `next-extension-at`. A deployed free Action preview can renew twice for seven days each, in the final 72 hours of each term. Use [`mode: extend`](https://github.com/0sumTX/draft-preview#renew-a-pr-preview) on the same PR with the original `lease-key` and saved artifact. Renewal updates the summary and outputs. On refusal, check the live deadline and window. A push reuses a renewed ID and refreshes the review without spending a renewal.
 
 ### Opt-in capabilities
 
@@ -57,9 +57,11 @@ npx github:0sumTX/draft-preview check --base upstream/main --repo owner/fork
 # Request one devnet drip for a deployed lease, subject to Drip limits
 npx github:0sumTX/draft-preview fund-tester <devnet-wallet-address>
 
-# Renew a deployed lease in its final 72 hours or close early to reclaim rent
-npx github:0sumTX/draft-preview extend
+# Close early to reclaim rent
 npx github:0sumTX/draft-preview close
+
+# Only for an eligible Action lease with its own credential file
+npx github:0sumTX/draft-preview extend --lease /path/to/action-lease.json
 ```
 
 Full HTTP API spec: `https://0tx.io/draft/llms.txt` · `https://0tx.io/draft/openapi.json`.

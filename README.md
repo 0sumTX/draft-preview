@@ -4,7 +4,7 @@ Open a pull request and get **one continuously updated review comment**: live So
 
 [See Draft catch a double fee in PR #7](https://github.com/0sumTX/draft-preview-demo/pull/7#issuecomment-8009121220) · [Try the 995/996 swap](https://0tx.io/draft#github) · [Quick start](#quick-start-copy-into-githubworkflowsdraft-previewyml) · [Custom verifiers & Crust](#custom-toolchains-and-verifiers-crust-mollusk-python-lean)
 
-**Zero secrets to start.** No funded CI wallet, RPC key, or 0tx account required. Draft fronts the devnet rent from a recycled pool and reclaims it automatically.
+**Zero secrets to start.** No funded CI wallet, RPC key, or 0tx account required. Draft fronts the devnet rent and reclaims it automatically. New free Action previews start with **seven days**. [Small builds get priority](#preview-capacity-and-renewals).
 
 - **Deploy & verify on-chain:** runs your `build-cmd` with `DRAFT_PROGRAM_ID`, uploads any sBPF v3+ `.so`, checks upload SHA-256, and queries live devnet `ProgramData` verification.
 - **Let reviewers try examples:** pass `idl-path` plus optional `examples` to put one-click prefilled simulation links directly in the PR comment (no wallet, no tokens moved).
@@ -51,6 +51,8 @@ jobs:
           install-sbf: true
           build-cmd: cargo build-sbf --tools-version v1.56 --arch v3
           so-path: target/deploy/my_program.so
+          # If every build fits in 192 KiB, uncomment to use priority capacity.
+          # max-bytes: 196608
           # Optional: publish an Anchor/Codama IDL and prefilled simulation examples
           # idl-path: target/idl/my_program.json
           # examples: |
@@ -218,11 +220,40 @@ Every PR gets **one persistent review comment** (`<!-- 0tx-draft-preview -->`) t
 | **Copy this prompt into your coding agent** | A single visible block contains the task and PR link when available. A failed check asks for diagnosis and a proposed fix. A passing check asks for independent review. The prompt requests no edits. |
 | **Build & lease details** | Inspect the project replay command, workflow commit, PR head when different, and lease terms. Copy the program ID and full binary SHA-256 separately when available. |
 
-One-off prebuilt Action previews default to the uploaded file size. Source builds and reusable IDs default to 1 MiB. For a larger build, set `max-bytes: 2097152` in the Action or `--max-bytes 2097152` in the CLI before reserving. Existing IDs keep their original cap across pushes and renewals.
+## Preview capacity and renewals
 
-New free previews from this Action default to **72 hours from reservation**. Check `expires-at` for the deadline. Reusing an ID does not restart the clock. Rerun after expiry to get a new ID. The CLI keeps the regular API term.
+New free previews start at reservation. [Check live capacity and limits](https://0tx.io/draft/v1/info).
 
-A deployed free lease can renew twice for seven days each in the final 72 hours of each term. Previous renewals count. Existing expiry dates stand. Check `free_extensions_remaining` and `next_extension_at` in [lease status](https://0tx.io/draft/llms.txt). An upgrade does not reset either limit.
+| Reservation | Initial term | Active per IP | New IDs per IP in 24 hours | Pool |
+| --- | --- | --- | --- | --- |
+| Action with a cap up to 192 KiB | 7 days | 10 | 20 | 50 reserved slots first, then 100 shared |
+| Action with a larger cap | 7 days | 5 | 20 | 100 shared |
+| Direct CLI, API or MCP | 1 day | 2 | 4 | 100 shared |
+
+Draft checks the same IP counters against the incoming request’s limits. Closing an ID frees an active slot and still counts toward the rolling 24-hour limit. Each reservation needs available devnet rent. Hourly cleanup can reclaim IDs with zero completed uploads after 72 hours for the Action or one hour for direct clients.
+
+**The requested cap determines priority.** One-off prebuilt uploads use the file size automatically. Source builds and reusable IDs default to 512 KiB. Set `max-bytes: 196608` before reserving if the program and later upgrades fit in 192 KiB. For larger builds request up to `max-bytes: 2097152` (2 MiB). An existing ID keeps its cap.
+
+### Renew a PR preview
+
+A deployed free Action preview can renew twice, each time in the last 72 hours before expiry. Each renewal adds seven days to the booked expiry. Direct free leases cannot renew. Pushing a commit keeps the current deadline and renewal count when the Action reuses an ID.
+
+Use `mode: extend` on the same PR with the original `lease-key`. This requires the encrypted artifact saved at deployment. The Action reports the new deadline in the job summary and outputs, leaving the build and review comment alone. The next deployment refreshes the comment. If Draft refuses a renewal, the step fails without reserving another ID.
+
+To let a maintainer request a renewal by applying the `draft-extend` label, add `labeled` to the quick start’s `pull_request.types`. Keep the same-repo and Dependabot checks. Replace the preview job’s `if` with this condition so unrelated labels do nothing.
+
+```yaml
+if: >-
+  github.event.pull_request.head.repo.full_name == github.repository &&
+  github.event.pull_request.user.login != 'dependabot[bot]' &&
+  (github.event.action != 'labeled' || github.event.label.name == 'draft-extend')
+```
+
+Add this line under the Action’s `with` alongside the existing `lease-key`. Remove and reapply the label to request the second renewal when its window opens.
+
+```yaml
+mode: ${{ github.event.action == 'labeled' && 'extend' || 'auto' }}
+```
 
 ## Inputs
 
@@ -239,11 +270,11 @@ A deployed free lease can renew twice for seven days each in the final 72 hours 
 | `litesvm-base` | No | `""` | Optional path to a baseline LiteSVM receipt JSON for PR regression comparison. |
 | `install-sbf` | No | `false` | Install and cache `cargo-build-sbf` and platform tools `v1.56` on Linux x64. |
 | `working-directory` | No | `.` | Working directory for `build-cmd`, `verify-cmd`, `so-path`, `idl-path`, and `report-path`. |
-| `max-bytes` | No | automatic | One-off prebuilt uploads use the file size. Source builds and reusable IDs default to 1 MiB. Request up to 2 MiB at reservation. |
+| `max-bytes` | No | automatic | One-off prebuilt uploads use the file size. Source builds and reusable IDs default to 512 KiB. Request up to 2 MiB at reservation. |
 | `pad-to-max-bytes` | No | `false` | Zero-pad `.so` up to `max-bytes` so small upgrades avoid devnet data extension. |
 | `expected-sha256` | No | `""` | Expected 64-char SHA-256 of the final upload bytes (including padding). |
 | `lease-key` | No | `""` | Optional 16+ char secret (AES-256-GCM) to persist lease state across commits and reclaim rent on PR close. |
-| `mode` | No | `auto` | `auto` (close on PR close, else deploy), `deploy`, `verify` (offline only), `close`, or `check` (fork source review). |
+| `mode` | No | `auto` | `auto` (close on PR close, else deploy), `deploy`, `verify` (offline only), `extend` (renew a saved PR preview), `close`, or `check` (fork source review). |
 | `comment` | No | `true` | Post/update the sticky PR comment (`pull-requests: write`). |
 | `github-token` | No | `${{ github.token }}` | Token for PR comments, PR file reads in `check` mode, and encrypted lease artifact restore. |
 | `app-slug` | No | `github-actions` | GitHub App slug for matching comments in `check` mode when using an app installation token. |
@@ -251,7 +282,9 @@ A deployed free lease can renew twice for seven days each in the final 72 hours 
 
 ## Outputs
 
-`lease-id`, `program-id`, `preview-url`, `explorer-url`, `receipt-url`, `deploy-tx-url`, `deploy-kind`, `binary-sha256`, `upload-verification`, `onchain-verified`, `litesvm-status`, `verify-status`, `expires-at`, `status`, `recovered-sol`.
+`lease-id`, `program-id`, `preview-url`, `explorer-url`, `receipt-url`, `deploy-tx-url`, `deploy-kind`, `binary-sha256`, `upload-verification`, `onchain-verified`, `litesvm-status`, `verify-status`, `expires-at`, `free-extensions-remaining`, `next-extension-at`, `status`, `recovered-sol`.
+
+After deployment or renewal, `expires-at` is the live deadline. `free-extensions-remaining` includes zero when exhausted. `next-extension-at` is the ISO-8601 time from which renewal is available. These values describe the lease. A zero-secret run saves no credential for GitHub to renew it. Missing renewal data leaves the corresponding outputs empty. A successful `mode: extend` returns `status: extended`.
 
 For deployment costs, compare `binary-bytes` (including `padding-bytes`) with `lease-max-bytes` (upload ceiling) and `onchain-bytes` (verified program capacity, excluding loader metadata). Fresh deployments allocate the upload size. An upgrade can retain additional space. `rent-fronted-sol` estimates devnet rent from the uploaded size. `recovered-sol` reports rent returned on close.
 
@@ -274,9 +307,11 @@ npx github:0sumTX/draft-preview litesvm --strict --so target/deploy/my_program.s
 # Request one devnet drip for a deployed lease, subject to Drip limits
 npx github:0sumTX/draft-preview fund-tester <devnet-wallet-address>
 
-# Renew a deployed lease in its final 72 hours or close early to reclaim rent
-npx github:0sumTX/draft-preview extend
+# Close early to reclaim rent
 npx github:0sumTX/draft-preview close
+
+# Only for an eligible Action lease with its own credential file
+npx github:0sumTX/draft-preview extend --lease /path/to/action-lease.json
 ```
 
 ## Security and upload integrity

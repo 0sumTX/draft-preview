@@ -51,7 +51,7 @@ inputs:
     required: false
     default: "."
   max-bytes:
-    description: "Upload cap in bytes. Defaults to the file size for one-off prebuilt previews or 1 MiB for builds and reusable IDs. Maximum 2 MiB."
+    description: "Upload cap in bytes. Defaults to the file size for one-off prebuilt previews or 512 KiB for builds and reusable IDs. Caps up to 196608 bytes qualify for priority. Maximum 2 MiB."
     required: false
     default: ""
   pad-to-max-bytes:
@@ -67,7 +67,7 @@ inputs:
     required: false
     default: ""
   mode:
-    description: "Action mode: auto (close on PR closed, else deploy), deploy, verify (offline checks/report only, no devnet deploy), close, or check (source-only fork RPC test review)."
+    description: "Action mode: auto (close on PR closed, else deploy), deploy, verify (offline only), extend (renew a saved PR preview), close, or check (fork RPC test review)."
     required: false
     default: "auto"
   comment:
@@ -90,10 +90,10 @@ inputs:
 outputs:
   lease-id:
     description: "0tx draft lease id (drf_...)."
-    value: ${{ steps.deploy.outputs.lease-id || steps.close.outputs.lease-id || steps.prepare.outputs.lease-id }}
+    value: ${{ steps.deploy.outputs.lease-id || steps.close.outputs.lease-id || steps.extend.outputs.lease-id || steps.prepare.outputs.lease-id }}
   program-id:
     description: "Deployed Solana devnet program ID."
-    value: ${{ steps.deploy.outputs.program-id || steps.close.outputs.program-id || steps.prepare.outputs.program-id }}
+    value: ${{ steps.deploy.outputs.program-id || steps.close.outputs.program-id || steps.extend.outputs.program-id || steps.prepare.outputs.program-id }}
   explorer-url:
     description: "Solana Explorer URL for the devnet program."
     value: ${{ steps.deploy.outputs.explorer-url }}
@@ -141,10 +141,16 @@ outputs:
     value: ${{ steps.deploy.outputs.verify-status || steps.verify.outputs.verify-status || steps.prepare.outputs.verify-status }}
   expires-at:
     description: "ISO-8601 lease expiry timestamp."
-    value: ${{ steps.deploy.outputs.expires-at || steps.prepare.outputs.expires-at }}
+    value: ${{ steps.deploy.outputs.expires-at || steps.extend.outputs.expires-at || steps.prepare.outputs.expires-at }}
+  free-extensions-remaining:
+    description: "Free renewals remaining after deployment or extension, including zero. Empty if unavailable."
+    value: ${{ steps.deploy.outputs.free-extensions-remaining || steps.extend.outputs.free-extensions-remaining }}
+  next-extension-at:
+    description: "ISO-8601 start of the next renewal window. Empty when no window is available."
+    value: ${{ steps.deploy.outputs.next-extension-at || steps.extend.outputs.next-extension-at }}
   status:
-    description: "Final status (deployed, verified, changed, incomplete, observations, skipped, failed, closed, closing, or none)."
-    value: ${{ steps.deploy.outputs.status || steps.verify.outputs.status || steps.close.outputs.status || steps.prepare.outputs.status }}
+    description: "Final status (deployed, verified, changed, incomplete, observations, skipped, failed, extended, closed, closing, or none)."
+    value: ${{ steps.deploy.outputs.status || steps.verify.outputs.status || steps.close.outputs.status || steps.extend.outputs.status || steps.prepare.outputs.status }}
   recovered-sol:
     description: "Devnet SOL reclaimed on close (empty if queued)."
     value: ${{ steps.close.outputs.recovered-sol }}
@@ -165,8 +171,8 @@ runs:
         if [[ "$mode" == "auto" ]]; then
           if [[ "$EVENT_ACTION" == "closed" ]]; then mode="close"; else mode="deploy"; fi
         fi
-        if [[ "$mode" != "deploy" && "$mode" != "verify" && "$mode" != "close" && "$mode" != "check" ]]; then
-          echo "::error::Unsupported mode '$mode'. Use auto, deploy, verify, close, or check."
+        if [[ "$mode" != "deploy" && "$mode" != "verify" && "$mode" != "close" && "$mode" != "extend" && "$mode" != "check" ]]; then
+          echo "::error::Unsupported mode '$mode'. Use auto, deploy, verify, extend, close, or check."
           exit 1
         fi
         echo "mode=$mode" >> "$GITHUB_OUTPUT"
@@ -214,7 +220,7 @@ runs:
         tar -xjf platform-tools.tar.bz2 -C draft-sbf/v1.56/platform-tools
 
     - name: Restore encrypted lease artifact
-      if: (steps.ctx.outputs.mode == 'deploy' || steps.ctx.outputs.mode == 'close') && inputs.lease-key != ''
+      if: (steps.ctx.outputs.mode == 'deploy' || steps.ctx.outputs.mode == 'close' || steps.ctx.outputs.mode == 'extend') && inputs.lease-key != ''
       shell: bash
       env:
         GH_TOKEN: ${{ inputs.github-token }}
@@ -239,6 +245,17 @@ runs:
           unzip -p "$archive" 0tx-draft-lease.enc.json > "$ENC_FILE"
           rm -f "$archive"
         fi
+
+    - name: Extend saved PR preview
+      id: extend
+      if: steps.ctx.outputs.mode == 'extend'
+      shell: bash
+      env:
+        API_URL: ${{ inputs.api-url }}
+        LEASE_ENC_FILE: ${{ steps.ctx.outputs.enc-file }}
+        LEASE_KEY: ${{ inputs.lease-key }}
+        PR_NUMBER: ${{ github.event.pull_request.number }}
+      run: node "$GITHUB_ACTION_PATH/index.mjs" extend
 
     - name: Close preview lease
       id: close
@@ -350,7 +367,7 @@ runs:
         node "${{ github.action_path }}/index.mjs" verify
 
     - name: Scrub temporary lease credentials
-      if: always() && (steps.ctx.outputs.mode == 'deploy' || steps.ctx.outputs.mode == 'close')
+      if: always() && (steps.ctx.outputs.mode == 'deploy' || steps.ctx.outputs.mode == 'close' || steps.ctx.outputs.mode == 'extend')
       shell: bash
       env:
         LEASE_FILE: ${{ steps.ctx.outputs.lease-file }}

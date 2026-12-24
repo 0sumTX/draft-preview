@@ -9,6 +9,7 @@ import {
   closeLease,
   decryptLease,
   encryptLease,
+  extendLease,
   formatComment,
   padBinary,
   parseEvidenceLocator,
@@ -23,7 +24,7 @@ import {
 import { MAX_REPORT_BYTES, parseDraftReport, parseExamples, reconcileVerification } from "./report.mjs";
 
 const [command] = process.argv.slice(2);
-assert(["prepare", "deploy", "verify", "close"].includes(command), "usage: index.mjs prepare|deploy|verify|close");
+assert(["prepare", "deploy", "verify", "close", "extend"].includes(command), "usage: index.mjs prepare|deploy|verify|close|extend");
 
 const envStr = (k, fallback = "") => (process.env[k] ?? fallback).trim();
 const envRaw = (k, fallback = "") => process.env[k] ?? fallback;
@@ -49,6 +50,26 @@ function setOutputs(map) {
     lines.push(`${k}=${String(v).replace(/[\r\n]+/g, " ")}`);
   }
   if (lines.length) appendFileSync(outPath, lines.join("\n") + "\n");
+}
+
+function leaseTerms(status, savedExpiry) {
+  const iso = (value) => typeof value === "string" && Number.isFinite(Date.parse(value))
+    ? new Date(value).toISOString() : undefined;
+  const expiresAt = iso(status.expires_at) ?? savedExpiry;
+  assert(expiresAt, "Draft returned no valid expiry. Check lease status before retrying.");
+  const remaining = status.free_extensions_remaining;
+  const freeExtensionsRemaining = Number.isSafeInteger(remaining) && remaining >= 0 ? remaining : undefined;
+  return { expiresAt, freeExtensionsRemaining, nextExtensionAt: freeExtensionsRemaining > 0 ? iso(status.next_extension_at) : undefined };
+}
+
+function leaseOutputs(lease, terms) {
+  return {
+    "lease-id": lease.id,
+    "program-id": lease.program_id,
+    "expires-at": terms.expiresAt,
+    "free-extensions-remaining": terms.freeExtensionsRemaining,
+    "next-extension-at": terms.nextExtensionAt,
+  };
 }
 
 function appendSummary(md) {
@@ -204,6 +225,19 @@ async function main() {
   const leaseFile = envStr("LEASE_FILE");
   const encFile = envStr("LEASE_ENC_FILE");
   const leaseKey = envStr("LEASE_KEY");
+
+  if (command === "extend") {
+    assert(/^[1-9]\d*$/.test(envStr("PR_NUMBER")), "Extending a preview requires a pull request");
+    assert(leaseKey, "Extending a preview requires the original lease-key");
+    const lease = readExistingLease(null, encFile, leaseKey);
+    assert(lease, "No encrypted lease found for this PR. Only persistent previews can be extended here.");
+    const updated = await extendLease({ apiUrl, lease });
+    const terms = leaseTerms(updated);
+    setOutputs({ ...leaseOutputs(lease, terms), status: "extended" });
+    appendSummary(`Draft extended preview \`${lease.program_id}\` until \`${terms.expiresAt}\`.`);
+    return;
+  }
+
   const workDir = resolve(envStr("WORKING_DIRECTORY", "."));
   const buildCmd = envStr("BUILD_CMD");
   const verifyCmd = envStr("VERIFY_CMD");
@@ -670,6 +704,7 @@ async function main() {
       throw err;
     }
     console.log(`Upload integrity: ${uploaded.uploadVerification}`);
+    const terms = leaseTerms(uploaded.status, lease.expires_at);
 
     const onchainVerification = await verifyProgram({
       apiUrl,
@@ -692,7 +727,7 @@ async function main() {
         programId: lease.program_id,
         explorer: uploaded.status.explorer ?? `https://explorer.solana.com/address/${lease.program_id}?cluster=devnet`,
         leaseId: lease.id,
-        expiresAt: lease.expires_at,
+        expiresAt: terms.expiresAt,
       });
       throw new Error(reason);
     }
@@ -764,7 +799,7 @@ async function main() {
       verifyCmdRan,
       verifyCmdOk,
       leaseId: lease.id,
-      expiresAt: lease.expires_at,
+      ...terms,
       persistent: Boolean(leaseKey),
       ...ctx,
     };
@@ -776,8 +811,7 @@ async function main() {
       prHeadSha: ctx.prHeadSha ?? null,
     });
     setOutputs({
-      "lease-id": lease.id,
-      "program-id": lease.program_id,
+      ...leaseOutputs(lease, terms),
       "explorer-url": explorer,
       "preview-url": previewUrl,
       "receipt-url": receiptUrl,
@@ -793,7 +827,6 @@ async function main() {
       "onchain-verified": String(Boolean(onchainVerification.verified)),
       "litesvm-status": testReceipt?.summary?.status ?? "",
       "verify-status": published.verifyStatus ?? verifyStatus,
-      "expires-at": lease.expires_at,
       status: uploaded.status.status,
     });
     if (idlError) throw idlError;

@@ -94,11 +94,14 @@ const authHeader = (lease) => ({ authorization: `Bearer ${lease.lease_secret}` }
 
 export async function prepareLease({ apiUrl = "https://0tx.io", existingLease, maxBytes, githubAction = false, fetchImpl = fetch } = {}) {
   const base = programsBase(apiUrl);
-  if (existingLease && Date.parse(existingLease.expires_at) > Date.now()) {
+  if (existingLease) {
+    const saved = validateLease(existingLease);
     try {
-      const current = await fetchJson(`${base}/${existingLease.id}`, { method: "GET" }, fetchImpl);
-      if (!["closing", "closed"].includes(current.status)) {
-        return { lease: validateLease(existingLease), created: false };
+      // The encrypted artifact can predate a manual renewal.
+      const current = await fetchJson(`${base}/${saved.id}`, { method: "GET" }, fetchImpl);
+      if (!["closing", "closed", "released"].includes(current.status)) {
+        const lease = validateLease({ ...saved, expires_at: current.expires_at ?? saved.expires_at });
+        if (Date.parse(lease.expires_at) > Date.now()) return { lease, created: false };
       }
     } catch (err) {
       if (!(err instanceof HttpError && err.status === 404)) throw err;
@@ -1355,9 +1358,13 @@ export function formatComment(report) {
     details.push(`- **Instructions:** ${shown}${more}`);
   }
   if (report.leaseId) {
-    const modeCell = report.persistent ? "Persistent · rent reclaimed on close" : "Ephemeral";
+    const modeCell = report.persistent ? "Persistent · rent reclaimed on close" : "Ephemeral · no saved credential for renewal";
     details.push(`- **Lease** \`${report.leaseId}\` · ${modeCell}`);
     if (report.expiresAt) details.push(`- **Expires** ${fmtUtc(report.expiresAt)}`);
+    if (report.persistent && report.freeExtensionsRemaining != null) {
+      const window = report.nextExtensionAt ? ` · Renew from ${fmtUtc(report.nextExtensionAt)}` : "";
+      details.push(`- **Free renewals** ${report.freeExtensionsRemaining} remaining${window}`);
+    }
   }
   if (report.programId) {
     const explorer = report.explorer ? ` · [Explorer](${report.explorer})` : "";

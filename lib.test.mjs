@@ -558,18 +558,40 @@ test("prepareLease reuses active non-closed lease without reserving a new one", 
   assert.deepEqual(calls, [`GET https://0tx.io/draft/v1/programs/${LEASE.id}`]);
 });
 
-test("prepareLease reserves fresh lease when missing, expired, or closed", async () => {
+test("prepareLease keeps a renewed ID even after the saved expiry has passed", async () => {
+  const saved = { ...LEASE, expires_at: "2000-01-01T00:00:00.000Z" };
+  const out = await prepareLease({ existingLease: saved, fetchImpl: async (_url, init) => {
+    assert.equal(init.method, "GET");
+    return jsonRes({ status: "deployed", expires_at: LEASE.expires_at });
+  } });
+  assert.deepEqual(out, { lease: LEASE, created: false });
+});
+
+test("prepareLease reserves a replacement for a missing, expired, or closed lease", async () => {
   const nextLease = { ...LEASE, id: "drf_fedcba9876543210" };
-  let postedBody = null;
-  const fetchImpl = async (url, init) => {
-    if (init.method === "GET") return jsonRes({ status: "closed" });
-    postedBody = JSON.parse(init.body);
-    return jsonRes(nextLease, 201);
-  };
-  const out = await prepareLease({ existingLease: LEASE, maxBytes: 32768, fetchImpl });
-  assert.equal(out.created, true);
-  assert.equal(out.lease.id, nextLease.id);
-  assert.deepEqual(postedBody, { max_bytes: 32768 });
+  for (const response of [
+    jsonRes({}, 404), jsonRes({ status: "closed" }), jsonRes({ status: "released" }),
+    jsonRes({ status: "deployed", expires_at: "2000-01-01T00:00:00.000Z" }),
+  ]) {
+    const fetchImpl = async (_url, init) => {
+      if (init.method === "GET") return response;
+      assert.deepEqual(JSON.parse(init.body), { max_bytes: 32768 });
+      return jsonRes(nextLease, 201);
+    };
+    const out = await prepareLease({ existingLease: LEASE, maxBytes: 32768, fetchImpl });
+    assert.deepEqual(out, { lease: nextLease, created: true });
+  }
+});
+
+test("prepareLease does not reserve another ID when a status check fails", async () => {
+  for (const response of [jsonRes({}, 503), jsonRes({ status: "deployed", expires_at: "invalid" })]) {
+    const methods = [];
+    await assert.rejects(prepareLease({ existingLease: LEASE, fetchImpl: async (_url, init) => {
+      methods.push(init.method);
+      return response;
+    } }));
+    assert.deepEqual(methods, ["GET"]);
+  }
 });
 
 test("padBinary pads when requested and rejects oversized binaries", () => {
@@ -709,7 +731,7 @@ test("formatComment includes sticky marker and renders deployed, upgraded, and c
   }
 });
 
-async function deployFixture(t, { unchanged = false, rejectIdl = false, onchainVerify = "verified", prHeadSha = null } = {}) {
+async function deployFixture(t, { unchanged = false, leaseStatus = {}, rejectIdl = false, onchainVerify = "verified", prHeadSha = null } = {}) {
   const root = mkdtempSync(join(tmpdir(), "draft-preview-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const project = join(root, "program");
@@ -762,8 +784,12 @@ async function deployFixture(t, { unchanged = false, rejectIdl = false, onchainV
       }
       return send({ verified: true, status: "verified", commitment: "finalized", onchain_sha256: liveSha, onchain_bytes: 48, last_deployed_slot: 535115462 });
     }
-    if (req.method === "GET") return send(deployed ? { status: "deployed", binary_sha256: liveSha, max_bytes: 64, rent_fronted_sol: "0.000950175" } : { status: "ready" });
+    if (req.method === "GET") return send(deployed ? { status: "deployed", binary_sha256: liveSha, max_bytes: 64, rent_fronted_sol: "0.000950175", ...leaseStatus } : { status: "ready" });
     if (req.headers.authorization !== `Bearer ${LEASE.lease_secret}`) return send({}, 401);
+    if (req.method === "POST" && path === "/extend") {
+      if (!leaseStatus.expires_at) return send({ error: "extension_too_early" }, 409);
+      return send({ status: "deployed", ...leaseStatus });
+    }
     if (path === "/idl") {
       if (rejectIdl) return send({ error: "invalid_idl" }, 400);
       const parsed = JSON.parse(body);
@@ -814,9 +840,82 @@ test("lease outputs separate the upload, padding, cap, verified capacity and est
   const { stdout } = await run("deploy", { PAD_TO_MAX_BYTES: "true", MAX_BYTES: "32" });
   assert.match(stdout, /32 B uploaded \(21 B padding\) · 64 B cap · 48 B allocated on devnet/);
   const values = readFileSync(outputs, "utf8").split("\n");
+  assert.ok(values.includes("expires-at=" + LEASE.expires_at));
+  assert.doesNotMatch(stdout, /Free renewals/);
+  assert.doesNotMatch(values.join("\n"), /free-extensions-remaining|next-extension-at/);
   for (const line of ["binary-bytes=32", "padding-bytes=21", "lease-max-bytes=64", "onchain-bytes=48", "rent-fronted-sol=0.000950175"]) {
     assert.ok(values.includes(line), line);
   }
+});
+
+test("deploy reports the live expiry and renewal window in outputs and the PR comment", async (t) => {
+  const leaseStatus = { expires_at: "2035-01-08T00:00:00.000Z", free_extensions_remaining: 1, next_extension_at: "2035-01-05T00:00:00.000Z" };
+  const { run, outputs, comments, requests } = await deployFixture(t, { leaseStatus });
+  const { stdout } = await run("deploy", { LEASE_KEY: "test-passphrase-1234", COMMENT: "true", GH_TOKEN: "tok", PR_NUMBER: "9", GITHUB_REPOSITORY: "org/repo" });
+  const values = readFileSync(outputs, "utf8").split("\n");
+  assert.ok(values.includes("expires-at=" + leaseStatus.expires_at));
+  assert.ok(values.includes("free-extensions-remaining=1"));
+  assert.ok(values.includes("next-extension-at=" + leaseStatus.next_extension_at));
+  for (const body of [stdout, comments[0].body]) {
+    assert.match(body, /Expires\*\* 2035-01-08 00:00 UTC/);
+    assert.match(body, /Free renewals\*\* 1 remaining · Renew from 2035-01-05 00:00 UTC/);
+  }
+  assert.ok(!requests.includes("POST /extend"));
+});
+
+test("unchanged deployments show zero renewals and omit the next window", async (t) => {
+  const leaseStatus = { free_extensions_remaining: 0, next_extension_at: null };
+  const { run, outputs } = await deployFixture(t, { unchanged: true, leaseStatus });
+  const { stdout } = await run("deploy", { LEASE_KEY: "test-passphrase-1234" });
+  const values = readFileSync(outputs, "utf8");
+  assert.match(values, /^free-extensions-remaining=0$/m);
+  assert.doesNotMatch(values, /next-extension-at/);
+  assert.match(stdout, /Free renewals\*\* 0 remaining/);
+  assert.doesNotMatch(stdout, /Renew from/);
+});
+
+test("ephemeral reviews do not invite a renewal without a saved credential", async (t) => {
+  const leaseStatus = { free_extensions_remaining: 2, next_extension_at: "2034-12-29T00:00:00.000Z" };
+  const { deploy, outputs } = await deployFixture(t, { leaseStatus });
+  const { stdout } = await deploy();
+  assert.match(stdout, /Ephemeral · no saved credential for renewal/);
+  assert.doesNotMatch(stdout, /Renew from/);
+  assert.match(readFileSync(outputs, "utf8"), /^free-extensions-remaining=2$/m);
+});
+
+test("extend renews the saved PR lease without building, reserving, uploading or overwriting the review", async (t) => {
+  const leaseStatus = { expires_at: "2035-01-08T00:00:00.000Z", free_extensions_remaining: 1, next_extension_at: "2035-01-05T00:00:00.000Z" };
+  const { run, outputs, requests, reservations, project, comments } = await deployFixture(t, { unchanged: true, leaseStatus });
+  const env = { LEASE_ENC_FILE: join(project, "saved.enc"), LEASE_KEY: "test-passphrase-1234", PR_NUMBER: "9" };
+  const stale = { ...LEASE, expires_at: "2000-01-01T00:00:00.000Z" };
+  writeFileSync(env.LEASE_ENC_FILE, encryptLease(stale, env.LEASE_KEY));
+  const { stdout } = await run("extend", { ...env, SO_PATH: "", BUILD_CMD: "exit 1", VERIFY_CMD: "exit 1" });
+  const values = readFileSync(outputs, "utf8").split("\n");
+  for (const line of ["status=extended", "lease-id=" + LEASE.id, "program-id=" + LEASE.program_id,
+    "expires-at=" + leaseStatus.expires_at, "free-extensions-remaining=1", "next-extension-at=" + leaseStatus.next_extension_at]) {
+    assert.ok(values.includes(line), line);
+  }
+  assert.ok(stdout.includes(leaseStatus.expires_at));
+  assert.ok(!stdout.includes(LEASE.lease_secret) && !values.join("").includes(LEASE.lease_secret));
+  assert.deepEqual(requests, ["POST /extend"]);
+  assert.deepEqual(comments, []);
+  await run("prepare", { ...env, LEASE_FILE: join(project, "fresh.json") });
+  assert.deepEqual(requests, ["POST /extend", "GET /"]);
+  assert.deepEqual(reservations, []);
+  assert.equal(JSON.parse(readFileSync(join(project, "fresh.json"))).expires_at, leaseStatus.expires_at);
+});
+
+test("extend requires a PR with an encrypted lease and propagates a refusal without reserving", async (t) => {
+  const { run, requests, reservations, project } = await deployFixture(t);
+  const env = { LEASE_ENC_FILE: join(project, "saved.enc"), LEASE_KEY: "test-passphrase-1234", PR_NUMBER: "9" };
+  await assert.rejects(run("extend", env), /encrypted lease/);
+  writeFileSync(env.LEASE_ENC_FILE, encryptLease(LEASE, env.LEASE_KEY));
+  await assert.rejects(run("extend", { ...env, PR_NUMBER: "" }), /pull request/);
+  await assert.rejects(run("extend", { ...env, LEASE_KEY: "" }), /lease-key/);
+  assert.deepEqual(requests, []);
+  await assert.rejects(run("extend", env), /extension_too_early/);
+  assert.deepEqual(requests, ["POST /extend"]);
+  assert.deepEqual(reservations, []);
 });
 
 test("a mismatched prebuilt candidate stops before lease lookup or reservation", async (t) => {
@@ -1055,6 +1154,18 @@ test("uploadAndWait requires a matching final status hash even after a valid ech
       assert.deepEqual(methods, ["GET", "PUT", "GET"]);
     }
   }
+});
+
+test("cli deploy refreshes a renewed lease file without reserving a replacement", async (t) => {
+  const expires_at = "2035-01-08T00:00:00.000Z";
+  const { project, apiUrl, reservations } = await deployFixture(t, { unchanged: true, leaseStatus: { expires_at } });
+  const file = join(project, "saved.json");
+  writeFileSync(file, JSON.stringify({ ...LEASE, expires_at: "2000-01-01T00:00:00.000Z" }));
+  const cli = fileURLToPath(new URL("./cli.mjs", import.meta.url));
+  const { stdout } = await promisify(execFile)(process.execPath, [cli, "deploy", join(project, "test.so"), "--api-url", apiUrl, "--lease", file]);
+  assert.ok(stdout.includes(expires_at));
+  assert.equal(JSON.parse(readFileSync(file)).expires_at, expires_at);
+  assert.deepEqual(reservations, []);
 });
 
 test("cli deploy and extend print optional founder hint on changed deploy and lease extension", async (t) => {
