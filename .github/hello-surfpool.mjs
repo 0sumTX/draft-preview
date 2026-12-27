@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { writeFileSync } from "node:fs";
 
-const writable = true;
+const writable = false;
 const { DRAFT_RPC_URL, DRAFT_PROGRAM_ID, DRAFT_REPORT_PATH, DRAFT_SO_SHA256 } = process.env;
 assert.match(DRAFT_RPC_URL, /^http:\/\/127\.0\.0\.1:\d+$/);
 async function rpc(method, params) {
