@@ -330,6 +330,10 @@ npx github:0sumTX/draft-preview close
 npx github:0sumTX/draft-preview extend --lease /path/to/action-lease.json
 ```
 
+## Project analytics
+
+On reservations and uploads to https://0tx.io the Action sends `X-Draft-Project` only when GitHub identifies the repository as public and supplies the required fields. Optional project metadata for internal usage counts. The Action omits this header for private, internal and unknown repository visibility. Format is numeric repository ID, PR number (0 if absent) and 40-character Git SHA separated by colons, with an optional :demo suffix. Draft stores pseudonymous tags. This header grants no access or priority. Private reports include unlisted and PIN-protected leases. Draft counts capacity, rent and IP-limit refusals by attempt.
+
 ## Security and upload integrity
 
 - **Isolated secrets & OIDC tokens:** `GH_TOKEN`, `GITHUB_TOKEN`, `LEASE_KEY`, `LEASE_FILE`, `LEASE_ENC_FILE`, `ACTIONS_ID_TOKEN_REQUEST_URL`, and `ACTIONS_ID_TOKEN_REQUEST_TOKEN` are stripped from the environment of `build-cmd`, `verify-cmd`, and `litesvm-check`.

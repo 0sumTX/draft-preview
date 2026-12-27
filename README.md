@@ -20,7 +20,7 @@ npx github:0sumTX/draft-preview init
 
 Commit the workflow, then open a pull request from a branch in the same repo. Push a fix and the active preview updates at the same address.
 
-**The preview and compiled program are public**, even if your repo is private.
+**The preview and compiled program are public**, even if your repo is private. For public repositories, the Action sends the repository ID, PR number and commit SHA to 0tx.io for [project analytics](GUIDE.md#project-analytics).
 
 <a name="custom-workflow"></a><a name="anchor-programs"></a>
 

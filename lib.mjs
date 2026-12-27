@@ -92,7 +92,16 @@ async function poll(label, check, { timeoutMs = 240_000, intervalMs = 3_000, sle
 const programsBase = (apiUrl) => `${apiUrl.replace(/\/+$/, "")}/draft/v1/programs`;
 const authHeader = (lease) => ({ authorization: `Bearer ${lease.lease_secret}` });
 
-export async function prepareLease({ apiUrl = "https://0tx.io", existingLease, maxBytes, measureCap, githubAction = false, fetchImpl = fetch } = {}) {
+// Private attribution only. No repo names, tokens, branch names or runner paths.
+export function projectHeaders(apiUrl, env, pr) {
+  if (env.DRAFT_REPO_VISIBILITY !== "public" || !/^https:\/\/0tx\.io\/?$/.test(apiUrl) || env.GITHUB_ACTIONS !== "true" ||
+      !/^[1-9]\d{0,19}$/.test(env.GITHUB_REPOSITORY_ID ?? "") || !/^[a-f0-9]{40}$/i.test(env.GITHUB_SHA ?? "")) return {};
+  const number = Number.isSafeInteger(pr) && pr > 0 ? pr : 0;
+  const demo = env.GITHUB_REPOSITORY?.toLowerCase() === "0sumtx/draft-preview-demo";
+  return { "x-draft-project": `${env.GITHUB_REPOSITORY_ID}:${number}:${env.GITHUB_SHA}${demo ? ":demo" : ""}` };
+}
+
+export async function prepareLease({ apiUrl = "https://0tx.io", existingLease, maxBytes, measureCap, githubAction = false, prNumber, fetchImpl = fetch } = {}) {
   const base = programsBase(apiUrl);
   if (existingLease) {
     const saved = validateLease(existingLease);
@@ -110,7 +119,7 @@ export async function prepareLease({ apiUrl = "https://0tx.io", existingLease, m
   maxBytes ??= measureCap?.();
   const body = maxBytes ? { max_bytes: maxBytes } : {};
   const headers = { "content-type": "application/json" };
-  if (githubAction) headers["user-agent"] = "0tx-draft-preview-action";
+  if (githubAction) Object.assign(headers, { "user-agent": "0tx-draft-preview-action" }, projectHeaders(apiUrl, process.env, prNumber));
   const next = validateLease(
     await fetchJson(
       base,
@@ -144,6 +153,8 @@ export function checkBinaryHash(payload, expectedSha256) {
 }
 
 export async function uploadAndWait({
+  githubAction = false,
+  prNumber,
   apiUrl = "https://0tx.io",
   lease,
   binary,
@@ -181,6 +192,7 @@ export async function uploadAndWait({
         ...authHeader(valid),
         "content-type": "application/octet-stream",
         "x-expected-sha256": hash,
+        ...(githubAction ? projectHeaders(apiUrl, process.env, prNumber) : {}),
       },
       body: new Uint8Array(payload),
     },

@@ -296,6 +296,7 @@ runs:
       if: steps.ctx.outputs.mode == 'deploy'
       shell: bash
       env:
+        DRAFT_REPO_VISIBILITY: ${{ github.event.repository.visibility }}
         API_URL: ${{ inputs.api-url }}
         LEASE_FILE: ${{ steps.ctx.outputs.lease-file }}
         LEASE_ENC_FILE: ${{ steps.ctx.outputs.enc-file }}
@@ -335,6 +336,7 @@ runs:
       if: steps.ctx.outputs.mode == 'deploy'
       shell: bash
       env:
+        DRAFT_REPO_VISIBILITY: ${{ github.event.repository.visibility }}
         API_URL: ${{ inputs.api-url }}
         LEASE_FILE: ${{ steps.ctx.outputs.lease-file }}
         LEASE_ENC_FILE: ${{ steps.ctx.outputs.enc-file }}

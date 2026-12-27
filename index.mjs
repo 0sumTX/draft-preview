@@ -367,7 +367,7 @@ async function main() {
       const existing = readExistingLease(leaseFile, encFile, leaseKey);
       const { lease, created } = await prepareLease({
         measureCap: automatic ? () => automaticCap(workDir, buildEnv) : undefined,
-        apiUrl, existingLease: existing, maxBytes, githubAction: process.env.GITHUB_ACTIONS === "true",
+        apiUrl, existingLease: existing, maxBytes, githubAction: process.env.GITHUB_ACTIONS === "true", prNumber: resolvePrNumber(),
       });
       maskSecret(lease.lease_secret);
       writeFileSync(leaseFile, JSON.stringify(lease), { mode: 0o600 });
@@ -706,7 +706,7 @@ async function main() {
 
     let uploaded;
     try {
-      uploaded = await uploadAndWait({ apiUrl, lease, binary, expectedSha256 });
+      uploaded = await uploadAndWait({ apiUrl, lease, binary, expectedSha256, githubAction: process.env.GITHUB_ACTIONS === "true", prNumber: resolvePrNumber() });
     } catch (err) {
       await publishFailure({
         failedStage: "deploy",
