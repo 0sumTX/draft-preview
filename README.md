@@ -28,6 +28,14 @@ Commit the workflow, then open a pull request from a branch in the same repo. Pu
 
 ## Add your own checks
 
+**All tests passed. Did a test disappear?** Draft [flags missing test names](GUIDE.md#when-a-test-disappears) on the first PR push. On later pushes it can also flag a successful withdrawal that dropped out of the Surfpool run, even if the rejection test still passes.
+
+Already test on Surfpool? Set [`surfpool-test`](GUIDE.md#run-existing-tests-on-surfpool) to your local test command. Draft runs it against the PR build before uploading to devnet. The review counts successful and rejected calls and shows peak compute units for each group. If Draft sees only rejections or no calls to the PR program, verification stays incomplete even when the tests pass.
+
+**Why did this swap cost 321 more CU?** In our test, Draft spotted three extra log lines worth an estimated 300 CU. [Compute diagnosis](GUIDE.md#compute-diagnosis) runs automatically with Surfpool and compares matching calls across pushes.
+
+**Ten swaps passed. Same payout. Same CU.** One shared account changed from read-only to writable. All 45 swap pairs now [request conflicting access](GUIDE.md#account-conflicts). Draft points to the account to review.
+
 **Five tests passed. The trader still paid the fee twice.**
 
 In our demo, a custom check replayed a swap before deployment. The trader received 990 USDT instead of 995. After the fix, the same check confirmed the full payout.

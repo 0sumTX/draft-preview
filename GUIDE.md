@@ -61,6 +61,7 @@ jobs:
     steps:
       - uses: actions/checkout@v6
         with:
+          fetch-depth: 2
           persist-credentials: false
 
       - uses: 0sumTX/draft-preview@v1
@@ -107,6 +108,100 @@ The default workflow handles a single standard Anchor program. For a custom buil
           #   Try initialize | ix=initialize&fee_bps=30
 ```
 
+## When a test disappears
+
+Draft flags these changes in the PR comment, job summary and a GitHub warning.
+
+- **Tests removed or renamed** compares test declarations in the PR base and the checked-out merge commit. It works on the first push. Moving a test between supported files keeps the name. Renaming or skipping a test can hide its old name. Review the base file and line before deciding whether coverage was lost.
+- **Focused tests** flags new filters such as `it.only` and `describe.only`. Check whether the runner skipped the rest of the suite. Draft also recognizes common Rust `#[ignore]` attributes, commented-out tests and literal `skip: true` options in JS/TS.
+- **No longer tested** compares execution on earlier pushes of this PR. For example, Draft can still see `Withdraw` fail as expected while the successful withdrawal has disappeared. An inconclusive rerun keeps the warning as **Coverage still unconfirmed** until a complete run observes the missing outcome.
+
+The reusable workflow checks out both parents automatically. For a custom PR checkout use `fetch-depth: 2` on the merge commit, or fetch enough history to find the merge base when checking out the head directly. Draft reads committed files under `working-directory`. It looks for common Rust `#[test]` and `#[tokio::test]` functions and direct `it` and `test` calls with literal names in JS/TS test files. It uses the existing checksum-pinned TypeScript parser for those files. Generated tests, changed assertions and duplicate names can escape detection. Missing Git history, more than 50 relevant files, blobs over 512 KiB or a parser error can make source comparison unavailable.
+
+Runtime comparison requires [Surfpool](#run-existing-tests-on-surfpool) and a previous Draft comment on this PR for the same workflow, job, directory, binary path and mode. Draft tracks up to 64 named instruction and outcome pairs per review, plus program-wide success and rejection. Exceeding that limit across pushes keeps comparison incomplete for the rest of that review. A new PR starts fresh.
+
+Draft reads Anchor-style labels from the PR program's own log frames. Without labels it can still distinguish success from rejection. If a missing label could explain a missing outcome, Draft reports an incomplete comparison. A call cannot prove which assertion exercised an instruction.
+
+Coverage warnings set `coverage-warning=true` and turn otherwise passing verification into `incomplete`. If GitHub cannot read comment history, Surfpool verification is incomplete. If GitHub cannot save a comment, the job summary and outputs keep the computed verdict. A preview can still deploy. A failing check still blocks the upload. For a strict merge policy require `verify-status=passed` and `coverage-warning=false`.
+
+## Run existing tests on Surfpool
+
+Add one input under the preview job's `with` block. Use your existing local RPC test command.
+
+```yaml
+    with:
+      surfpool-test: node tests/swap.mjs
+```
+
+Draft starts a fresh offline Surfpool 1.12.0 on the runner. It loads the exact upload bytes at the reserved devnet program ID, reads them back, runs the command, and checks the bytes again after success. A startup error, a nonzero exit or a byte mismatch stops the upload. The existing preview stays at its previous revision.
+
+The PR and job summary separate the command result, byte checks and observed calls to the PR program ID. For example, a passing test can exercise both a valid swap and an expected rejection.
+
+| Scope | Measured result |
+| --- | --- |
+| **Ran** | Test command passed on Surfpool · `Swap minimum` · 2/2 passed |
+| **PR program** | 2 calls observed · 1 succeeded (118 CU) · 1 rejected (108 CU) |
+
+**Program invocation unconfirmed** means Draft saw no completed call to this ID. **Only rejections observed** means every observed call to this ID failed. Both leave `verify-status=incomplete` even with a passing report. Expected rejection tests can still deploy a preview. Check that a success case uses `DRAFT_PROGRAM_ID`. A failed command or blocking report still takes priority.
+
+Draft reads runtime logs from the local HTTP RPC during the test. It counts completed invocations, including nested calls, in `simulateTransaction`, failed preflights and confirmed `sendTransaction` results. It shows the highest observed compute units (CU) per call separately for successes and rejections. A parent call can include work done by other programs. Repeated simulations count separately. These measurements describe the local run only.
+
+Coverage is limited to traffic through Draft's RPC. Draft forwards larger messages but skips tracing requests over 256 KiB and responses over 2 MiB. It checks up to 64 distinct submitted signatures at command exit. Missing logs, pending transactions, other transports and other RPC endpoints can leave calls unobserved. Tests can change the local environment. A call alone cannot establish what the test asserted.
+
+For a PR comment that explains which case failed, add `report-path: target/draft-report.json` beside `surfpool-test` and have the test write a [Draft report](#structured-report-contract-0txdraftreportv1) to `DRAFT_REPORT_PATH`. Both inputs work in the reusable workflow.
+
+- **Project settings.** In `working-directory/txtx.yml`, Draft reads `environments.localnet.rpc_api_url` or `svm_api_url` with Ruby's safe YAML loader. Use HTTP on `localhost` or `127.0.0.1`, port 1024–65534. The default is `127.0.0.1:8899`. Leave the port and the next WebSocket port available.
+- **Your tests.** Point the client at `DRAFT_RPC_URL`, `ANCHOR_PROVIDER_URL` or `SOLANA_RPC_URL` and use `DRAFT_PROGRAM_ID`. Seed any accounts the test needs. Draft starts without a remote RPC, project Runbooks or signing configuration. It runs your command in the normal job environment with the same credential exclusions as `verify-cmd`. The command itself can still access the network. Avoid commands that start another validator or redeploy.
+- **Workflow.** Use Linux x64, such as `ubuntu-24.04`. Choose either `surfpool-test` or `verify-cmd`. Both support `report-path` and the same build variables. Use the [custom workflow](#custom-workflow) to install project dependencies before the Draft step. For `mode: verify`, supply `so-path` and set the step's `DRAFT_PROGRAM_ID` environment variable to the program's public address. This mode skips the devnet lease and upload.
+
+### Compute diagnosis
+
+With `surfpool-test`, Draft shows the costliest observed successful call when it can add a name or a cost breakdown. Later pushes surface the biggest increase among matching calls, even if the suite's peak stays flat. When none increased, Draft shows the biggest drop. Unchanged totals and breakdowns stay out of the table.
+
+| Scope | Measured result |
+| --- | --- |
+| **Compute** | `SwapYForX` · 1,620 → 1,941 CU (+321 CU vs `1111111`) · +3 log lines (est. +300 CU) |
+
+In this example the runtime measured 321 additional CU. The three extra log lines suggest where to start looking. Rerun with the same account state and check which logs clients rely on before changing them. This observation never blocks deployment. Set a [report budget](#structured-report-contract-0txdraftreportv1) to block on an overrun.
+
+- **Comparison.** The first passing run with eligible calls in the same PR comment sets the reference. Draft tracks up to 64 message keys per run. Each needs a unique successful top-level call to the PR program. Draft matches base64 legacy and v0 transactions by RPC method and serialized message, excluding signatures and recent blockhash. Repeats, changed addresses or inputs, and unsupported formats get no delta. Account contents, lookup table contents and execution context can differ.
+- **Costs.** A direct cross-program invocation (CPI) includes its own children. Draft counts that cost once. If a child lacks a CU reading, the total is unknown. For the calling program's own `Program log:` lines, Draft estimates the larger of 100 CU and the UTF-8 message length per entry using the [Agave logging rules](https://github.com/anza-xyz/agave/blob/v4.3.2/syscalls/src/logging.rs) and [default costs](https://github.com/anza-xyz/agave/blob/v4.3.2/program-runtime/src/execution_budget.rs#L198-L210). The estimate excludes formatting, events emitted as `Program data:` and child logs. No source or syscall tracing runs.
+- **Agent output.** `surfpool-diagnosis` is empty without a usable sample. Otherwise parse the JSON below. `name` requires a label. `cpi_cu` can be null. A first or unmatched run has only `current`. A missing delta means no comparison. The comment stores short message digests and measurements, never the packet or raw log text.
+
+```json
+{
+  "current": { "name": "SwapYForX", "cu": 1941, "cpis": 0, "cpi_cu": 0, "logs": 3, "estimated_log_cu": 300 },
+  "baseline": { "cu": 1620, "cpis": 0, "cpi_cu": 0, "logs": 0, "estimated_log_cu": 0 },
+  "baseline_commit": "111111111111",
+  "delta_cu": 321
+}
+```
+
+### Account conflicts
+
+Ten swaps on separate pools can all pass and use identical compute while their client starts requesting write access to the same account. Draft highlights new conflicts in the PR comment and job summary. Check the account in the compiled transaction, including any other instructions that use it. If the account only needs read access, correct the client and rerun the same tests.
+
+Draft compares successful transactions from `surfpool-test` against the first eligible passing run in the same PR review. Two transactions conflict when both reference an account and at least one requests write access. Draft counts each pair once, including conflicts from a shared fee payer. If that payer already made a pair conflict, adding another shared write adds zero new conflicts for that pair.
+
+- **Matching.** Draft compares unique transactions present in both runs. The RPC method, message version, payer, signers, account set, programs, instruction data and ordered account references must match. Draft resolves account indices to addresses before comparing permissions. A writable flag can reorder the address list. The [CU comparison](#compute-diagnosis) still requires matching permissions.
+- **Limits.** Use base64 legacy or v0 transactions without address lookup tables. The comparison needs two or more matched transactions. A first run, unavailable history, a partial trace, unsupported packets or more than 64 candidates can leave the output empty. Use distinct, stable test payers and pools to exercise independent swaps.
+- **Meaning.** This advisory describes requested account access among observed transactions. It measures neither throughput nor confirmation time. It leaves verification and deployment decisions unchanged.
+
+Parse `surfpool-contention` only when nonempty. Zero new conflicts means a comparison ran. `new_conflicts` and `removed_conflicts` track individual pairs, so both can be positive even when the totals match. The optional `example` gives the one-based instruction and account positions of a shared account. The reference commit appears when available.
+
+```json
+{
+  "matched_transactions": 10,
+  "matched_pairs": 45,
+  "baseline_conflicts": 0,
+  "current_conflicts": 45,
+  "new_conflicts": 45,
+  "removed_conflicts": 0,
+  "baseline_commit": "010101010101",
+  "example": { "instruction": 1, "account": 2 }
+}
+```
+
 ## Custom toolchains and verifiers (Crust, Mollusk, Python, Lean)
 
 Draft deploys any valid sBPF v3+ `.so` binary and runs your project's own verification tooling before upload. You do not need `install-sbf` or a Rust Cargo workspace.
@@ -127,9 +222,15 @@ Draft deploys any valid sBPF v3+ `.so` binary and runs your project's own verifi
             Try graduate | ix=graduate
 ```
 
-If `verify-cmd` exits non-zero—or if `report-path` reports `status: "failed"` or `compute.status: "over_budget"`—Draft **skips deployment**, updates the PR comment with the concrete finding and reproduction command, and fails the check.
+If `verify-cmd` or `surfpool-test` exits nonzero, or the report indicates failure or a compute budget overrun, Draft **skips deployment** and fails the check. The PR comment includes any finding and reproduction command supplied in the report.
 
 Want offline verification only (for fork PRs, private code that must stay off devnet, or pre-deploy checks)? Set `mode: verify`. Draft runs `build-cmd`, `litesvm-check`, `verify-cmd`, and `report-path` with **zero devnet calls and zero secrets**, clearly reporting `Deployment: Skipped (offline verify mode)`.
+
+### Can we reinstall the previous build?
+
+Optionally set `rollback-receipt: target/nightly.json` alongside `so-path`. Supply a trusted Nightly `0tx.drill.receipt.v1` containing `0tx.exact_rollback.v1`. Draft reads it after `verify-cmd` in deploy or verify mode. A PR can supply arbitrary JSON. Review its provenance and independently confirm the referenced program and baseline before relying on the result.
+
+The comment shows **Exact rollback blocked** when the supplied offline Loader-v3 test installed this candidate and rejected the prior sBPF v0–2 build under SIMD-0500. A successful restore describes code only. Missing, unreadable, inconsistent or mismatched evidence shows **Exact rollback unconfirmed**. Omit the input to hide the note. The note never changes the test verdict or blocks the preview. Draft makes no mainnet calls for this check and cannot establish current deployment, signing approvals, rent, or compatibility with accounts written after release.
 
 ### Structured report contract (`0tx.draft.report.v1`)
 
@@ -166,6 +267,7 @@ Have your existing test or verification script write JSON to `$DRAFT_REPORT_PATH
 - `status`: `passed` | `changed` | `failed` | `incomplete` | `skipped` (fail-closed: `checks.failed > 0`, `behavior.status == "failed"`, `compute.status == "over_budget"`, `compute.candidate_cu > compute.budget_cu`, `findings[].severity == "error"`, `previous_finding.status == "still_failing"`, or a non-zero `verify-cmd` exit overrides `passed` to `failed`; zero checks or skipped checks cannot pass cleanly; incomplete reports with changed cases remain `incomplete`; offline `verify` mode sets `status=verified` only when `verify-status=passed`).
 - `binary_sha256` (optional): cross-checked against the exact candidate `.so` digest. A mismatch degrades the report to `incomplete` so a stale report can never mark a new binary verified or claim repair.
 - `behavior.first_difference`: `{ "case", "expected", "observed", "impact" }` surfaces the first concrete regression or policy change directly in the comment headline.
+- `compute.max_delta_cu` is the largest signed difference in CU (candidate minus baseline). When supplied, `compute.worst_case` should identify that same case. The percentage beside the CU pair compares the two reported values. Label any separate per-transaction statistic in the summary.
 - `previous_finding`: `{ "status": "resolved" | "still_failing", "case", "commit" }` surfaces a resolved fix only when current matching candidate evidence and explicit case proof confirm the original failing check passed. Matching suite names, check counts, generic passing commands, or unrelated fixes do not clear a named finding, and unresolved findings are preserved across other failures, skips, and inconclusive runs.
 - `findings`: up to 10 `{ "severity": "error" | "warn" | "info", "title", "detail" }` entries.
 
@@ -224,7 +326,7 @@ Keep this privileged workflow strictly separate from build/deploy workflows. Dra
 
 ## What reviewers see
 
-By default, Draft updates one comment on each push. Reviewers can see the latest result, previous findings and the number of runs.
+By default, Draft updates one comment on each push. Separate Surfpool jobs keep separate comments so they can run in parallel without overwriting each other's history. Reviewers can see the latest result, previous findings and the number of runs.
 
 | Section | What reviewers and agents see |
 | --- | --- |
@@ -243,15 +345,17 @@ Draft has a [500-lease ceiling](https://0tx.io/draft/v1/info). Small GitHub Acti
 | Action with a cap up to 192 KiB | 7 days | 10 | 20 | 400 reserved slots first, then 100 shared |
 | Action with a larger cap | 7 days | 5 | 20 | 100 shared |
 | Direct CLI, API or MCP with a cap up to 64 KiB | 7 days | 2 | 4 | 100 shared |
-| Direct CLI, API or MCP with a larger cap | 1 day | 2 | 4 | 100 shared |
+| Direct CLI, API or MCP with a larger cap | 1 day, up to 7 with activity | 2 | 4 | 100 shared |
 
 Draft checks the same IP counters against the incoming request’s limits. Closing an ID frees an active slot and still counts toward the rolling 24-hour limit. Hourly cleanup can reclaim IDs with zero completed uploads after 72 hours for the Action or one hour for direct clients.
+
+Larger direct leases start at one day. Two successful devnet transactions invoking the program at least an hour apart during that day automatically extend it to seven days total from reservation. Draft checks hourly. Read `expires_at` for the current deadline. The next CLI deploy shows the extension when it refreshes your saved expiry, even if the binary is unchanged.
 
 **The requested cap determines priority.** For a week on a direct deployment, reserve with `--max-bytes 65536` in the CLI or `{"max_bytes":65536}` in the API. Direct reservations always use shared slots. One-off prebuilt uploads use the file size automatically. Automatic builds measure the program before reserving and choose the first cap that fits (192 KiB, 512 KiB or 2 MiB). Custom source builds and reusable prebuilt previews default to 512 KiB. Set `max-bytes: 196608` before reserving if the program and later upgrades fit in 192 KiB. For larger builds request up to `max-bytes: 2097152` (2 MiB). An existing ID keeps its cap.
 
 ### Renew a PR preview
 
-A deployed free Action preview can renew twice, each time in the last 72 hours before expiry. Each renewal adds seven days to the booked expiry. Direct free leases cannot renew. The default workflow automatically requests one renewal on a successful update in that window. There is no background timer. The standalone Action requires `auto-renew: true` and a saved lease via OIDC or `lease-key`.
+A deployed free Action preview can renew twice, each time in the last 72 hours before expiry. Each renewal adds seven days to the booked expiry. Direct free leases cannot renew manually. The default workflow automatically requests one renewal on a successful update in that window. There is no background timer. The standalone Action requires `auto-renew: true` and a saved lease via OIDC or `lease-key`.
 
 For manual renewal with the [custom workflow](#custom-workflow), use `mode: extend` on the same PR with the original workflow identity or `lease-key`. This requires the encrypted artifact saved at deployment. The Action reports the new deadline in the job summary and outputs, leaving the build and review comment alone. The next deployment refreshes the comment. If Draft refuses a renewal, the step fails without reserving another ID.
 
@@ -279,12 +383,14 @@ mode: ${{ github.event.action == 'labeled' && 'extend' || 'auto' }}
 | `examples` | No | `""` | Up to 5 newline-separated `Label \| query` prefilled simulation examples (requires `idl-path`). |
 | `build-cmd` | No | `""` | Shell command to build after reserving `DRAFT_PROGRAM_ID`. |
 | `verify-cmd` | No | `""` | Shell command to run your project's own tests, replay, or verifier before upload. |
+| `surfpool-test` | No | `""` | [Run a test command on a fresh offline Surfpool](#run-existing-tests-on-surfpool) before upload. Also supported in the reusable workflow. |
 | `report-path` | No | `""` | Path (relative to `working-directory`) to a `0tx.draft.report.v1` JSON report (up to 256 KiB). |
+| `rollback-receipt` | No | `""` | Path inside the workspace to a Nightly Drill receipt, up to 256 KiB. Adds an independent, advisory offline reinstall result. |
 | `litesvm-check` | No | `off` | Run locked crates.io LiteSVM (`0.11`–`0.18+`) tests (`off`, `warn`, or `strict`) and upload receipt. |
 | `litesvm-receipt` | No | `""` | Optional path (relative to `working-directory`) to save the `0tx.litesvm.receipt.v1` JSON receipt. |
 | `litesvm-base` | No | `""` | Optional path to a baseline LiteSVM receipt JSON for PR regression comparison. |
 | `install-sbf` | No | `auto` | On for automatic builds. Set `true` to install and cache `cargo-build-sbf` and platform tools `v1.56` on Linux x64. |
-| `working-directory` | No | `.` | Working directory for `build-cmd`, `verify-cmd`, `so-path`, `idl-path`, and `report-path`. |
+| `working-directory` | No | `.` | Working directory for `build-cmd`, `verify-cmd`, `surfpool-test`, `so-path`, `idl-path`, `report-path` and `rollback-receipt`. |
 | `max-bytes` | No | automatic | Automatic builds select 192 KiB, 512 KiB or 2 MiB. One-off prebuilt uploads use the file size. Custom source builds and reusable prebuilt previews default to 512 KiB. |
 | `pad-to-max-bytes` | No | `false` | Zero-pad `.so` up to `max-bytes` so small upgrades avoid devnet data extension. |
 | `expected-sha256` | No | `""` | Expected 64-char SHA-256 of the final upload bytes (including padding). |
@@ -298,7 +404,9 @@ mode: ${{ github.event.action == 'labeled' && 'extend' || 'auto' }}
 
 ## Outputs
 
-`lease-id`, `program-id`, `preview-url`, `explorer-url`, `receipt-url`, `deploy-tx-url`, `deploy-kind`, `binary-sha256`, `upload-verification`, `onchain-verified`, `litesvm-status`, `verify-status`, `expires-at`, `free-extensions-remaining`, `next-extension-at`, `status`, `recovered-sol`.
+`lease-id`, `program-id`, `preview-url`, `explorer-url`, `receipt-url`, `deploy-tx-url`, `deploy-kind`, `binary-sha256`, `upload-verification`, `onchain-verified`, `litesvm-status`, `verify-status`, `coverage-warning`, `surfpool-invocations`, `surfpool-max-cu`, `surfpool-diagnosis`, `surfpool-contention`, `expires-at`, `free-extensions-remaining`, `next-extension-at`, `status`, `recovered-sol`.
+
+The reusable workflow exposes `verify-status`, `coverage-warning`, `surfpool-invocations`, `surfpool-max-cu`, [`surfpool-diagnosis`](#compute-diagnosis) and [`surfpool-contention`](#account-conflicts). A false warning flag means Draft raised no warning. Baseline data may be unavailable. The invocation count is zero when a command ran without an observed call and empty when it never ran. The maximum is the highest measured CU for a single call, including rejections. It stays empty when no CU reading is available.
 
 After deployment or renewal, `expires-at` is the live deadline. `free-extensions-remaining` includes zero when exhausted. `next-extension-at` is the ISO-8601 time from which renewal is available. These values describe the lease. A standalone run needs GitHub OIDC or an explicit `lease-key` to save a preview for renewal. Missing renewal data leaves the corresponding outputs empty. A successful `mode: extend` returns `status: extended`.
 
@@ -336,7 +444,7 @@ On reservations and uploads to https://0tx.io the Action sends `X-Draft-Project`
 
 ## Security and upload integrity
 
-- **Isolated secrets & OIDC tokens:** `GH_TOKEN`, `GITHUB_TOKEN`, `LEASE_KEY`, `LEASE_FILE`, `LEASE_ENC_FILE`, `ACTIONS_ID_TOKEN_REQUEST_URL`, and `ACTIONS_ID_TOKEN_REQUEST_TOKEN` are stripped from the environment of `build-cmd`, `verify-cmd`, and `litesvm-check`.
+- **Isolated secrets & OIDC tokens.** Draft removes `GH_TOKEN`, `GITHUB_TOKEN`, `LEASE_KEY`, `LEASE_FILE`, `LEASE_ENC_FILE`, `ACTIONS_ID_TOKEN_REQUEST_URL` and `ACTIONS_ID_TOKEN_REQUEST_TOKEN` from the environment of `build-cmd`, `verify-cmd`, `surfpool-test` and `litesvm-check`.
 - **Same-repo lease protection:** encrypted lease artifacts (`AES-256-GCM`) are only restored from the same repository (`head_repository_id == GITHUB_REPOSITORY_ID`) and scrubbed in an `if: always()` step. Keep `lease-key` off untrusted fork workflows.
 - **Digest & on-chain checks:** uploads send `X-Expected-Sha256`, validate `X-Verified-Sha256` (`server-verified`), poll until `deployed` with matching `binary_sha256`, and query `/draft/v1/programs/:id/verify` to confirm live devnet `ProgramData` bytes. A digest mismatch fails closed without automatic retry.
 - **Verification scope:** upload and on-chain byte checks confirm byte identity. They do not establish source provenance or full protocol correctness.

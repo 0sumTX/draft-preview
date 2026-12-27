@@ -5,6 +5,31 @@ on:
       working-directory:
         type: string
         default: "."
+      surfpool-test:
+        type: string
+        default: ""
+      report-path:
+        type: string
+        default: ""
+    outputs:
+      verify-status:
+        description: "Verification verdict for this preview."
+        value: ${{ jobs.preview.outputs.verify-status }}
+      coverage-warning:
+        description: "Whether Draft flagged a missing test, a new focus filter or an unresolved loss of Surfpool coverage."
+        value: ${{ jobs.preview.outputs.coverage-warning }}
+      surfpool-invocations:
+        description: "Observed calls to the PR program."
+        value: ${{ jobs.preview.outputs.surfpool-invocations }}
+      surfpool-max-cu:
+        description: "Highest measured CU per call, including rejections."
+        value: ${{ jobs.preview.outputs.surfpool-max-cu }}
+      surfpool-diagnosis:
+        description: "Compute breakdown and optional same-PR comparison for a successful call, as JSON."
+        value: ${{ jobs.preview.outputs.surfpool-diagnosis }}
+      surfpool-contention:
+        description: "Account conflicts among matched transaction pairs on this PR, as JSON. Empty when unavailable."
+        value: ${{ jobs.preview.outputs.surfpool-contention }}
 
 jobs:
   preview:
@@ -14,6 +39,13 @@ jobs:
       github.event.pull_request.user.login != 'dependabot[bot]' &&
       contains(fromJSON('["opened","synchronize","reopened","closed"]'), github.event.action)
     runs-on: ubuntu-24.04
+    outputs:
+      verify-status: ${{ steps.draft.outputs.verify-status }}
+      coverage-warning: ${{ steps.draft.outputs.coverage-warning }}
+      surfpool-invocations: ${{ steps.draft.outputs.surfpool-invocations }}
+      surfpool-max-cu: ${{ steps.draft.outputs.surfpool-max-cu }}
+      surfpool-diagnosis: ${{ steps.draft.outputs.surfpool-diagnosis }}
+      surfpool-contention: ${{ steps.draft.outputs.surfpool-contention }}
     timeout-minutes: 25
     concurrency:
       group: draft-preview-${{ github.event.pull_request.number }}
@@ -41,9 +73,13 @@ jobs:
       - uses: actions/checkout@v6
         if: github.event.action != 'closed'
         with:
+          fetch-depth: 2
           persist-credentials: false
-      - uses: 0sumTX/draft-preview@v1
+      - uses: 0sumTX/draft-preview@v1.10.0
+        id: draft
         with:
           working-directory: ${{ inputs.working-directory }}
+          surfpool-test: ${{ inputs.surfpool-test }}
+          report-path: ${{ inputs.report-path }}
           lease-key: ${{ steps.lease.outputs.key }}
           auto-renew: true

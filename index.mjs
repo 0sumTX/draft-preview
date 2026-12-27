@@ -1,8 +1,11 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
+import { once } from "node:events";
+import { createHash } from "node:crypto";
+import { removedTests } from "./coverage.mjs";
 import { appendFileSync, existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve, sep } from "node:path";
+import { join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   checkBinaryHash,
@@ -23,6 +26,7 @@ import {
   verifyProgram,
 } from "./lib.mjs";
 import { automaticCap, buildProgram } from "./program.mjs";
+import { withSurfpool } from "./surfpool.mjs";
 import { MAX_REPORT_BYTES, parseDraftReport, parseExamples, reconcileVerification } from "./report.mjs";
 
 const [command] = process.argv.slice(2);
@@ -174,10 +178,12 @@ async function maybeComment(reportObj, { runId = "", runAttempt = "", prHeadSha 
   const repo = envStr("GITHUB_REPOSITORY");
   if (!prNumber || !repo) return null;
 
+  // Keep the verdict even if GitHub fails after we read the previous evidence.
+  let rendered;
   try {
     // ponytail: automatic OIDC publishing to /draft/v1/github/comment stays off until the server relay ships.
     const token = envStr("GH_TOKEN");
-    if (!token) return null;
+    if (!token) return formatComment({ ...reportObj, historyUnavailable: true });
     const result = await upsertPrComment({
       githubApiUrl: envStr("GITHUB_API_URL", "https://api.github.com"),
       repo,
@@ -186,11 +192,14 @@ async function maybeComment(reportObj, { runId = "", runAttempt = "", prHeadSha 
       runId: runId || null,
       runAttempt: runAttempt || null,
       prHeadSha: reportObj.kind === "closed" ? null : prHeadSha,
-      body: (previousEvidence) => formatComment({ ...reportObj, previousEvidence }),
+      commentScope: reportObj.commentScope,
+      body: (previousEvidence) => {
+        rendered = formatComment({ ...reportObj, previousEvidence });
+        return rendered;
+      },
     });
     if (result.action === "skipped_stale") {
       console.log(`PR comment skipped (stale: ${result.reason}). Keeping newer revision result.`);
-      return null;
     } else if (!result.ok) {
       console.log(
         `::warning::Skipped PR comment (${result.reason}). Grant 'pull-requests: write' permission to enable sticky preview comments.`,
@@ -198,21 +207,29 @@ async function maybeComment(reportObj, { runId = "", runAttempt = "", prHeadSha 
     } else {
       console.log(`PR comment ${result.action}: ${result.url}`);
     }
-    return typeof result.body === "string"
-      ? { body: result.body, previousEvidence: result.previousEvidence ?? null }
-      : null;
   } catch (err) {
     // Never mask the underlying build/verify/deploy error if GitHub commenting itself fails.
     console.log(`::warning::Skipped PR comment (${err instanceof Error ? err.message : String(err)}).`);
-    return null;
   }
+  return rendered ?? formatComment({ ...reportObj, historyUnavailable: true });
 }
 
 async function publishSummaryAndComment(reportObj, commentOpts) {
-  const commentRes = await maybeComment(reportObj, commentOpts);
-  const body = commentRes?.body ?? formatComment(reportObj);
+  const trace = reportObj.surfpool;
+  if (trace) setOutputs({
+    "surfpool-invocations": trace.calls,
+    "surfpool-max-cu": trace.maxCu ?? "",
+  });
+  const body = await maybeComment(reportObj, commentOpts) ?? formatComment(reportObj);
   appendSummary(body);
-  return { body, verifyStatus: parseEvidenceLocator(body)?.verify ?? null };
+  const evidence = parseEvidenceLocator(body);
+  if (trace) setOutputs({
+    "surfpool-diagnosis": evidence?.diagnosis ? JSON.stringify(evidence.diagnosis) : "",
+    "surfpool-contention": evidence?.contention ? JSON.stringify(evidence.contention) : "",
+  });
+  if (reportObj.kind !== "closed") setOutputs({"coverage-warning": Boolean(evidence?.coverageWarning)});
+  if (evidence?.coverageWarning) console.log("::warning::Draft flagged a test coverage change. Review the evidence in the job summary.");
+  return { body, verifyStatus: evidence?.verify ?? null };
 }
 
 const verifyActionStatusFor = (verifyStatus) =>
@@ -252,13 +269,27 @@ async function main() {
 
   const workDir = resolve(envStr("WORKING_DIRECTORY", "."));
   const buildCmd = envStr("BUILD_CMD");
-  const verifyCmd = envStr("VERIFY_CMD");
+  const surfpoolTest = envStr("SURFPOOL_TEST");
+  const verifyCmd = surfpoolTest || envStr("VERIFY_CMD");
+  const checkName = surfpoolTest ? "surfpool-test" : "verify-cmd";
   const reportPath = envStr("REPORT_PATH");
   const examplesRaw = envRaw("EXAMPLES");
   const check = envStr("LITESVM_CHECK", "off");
   let input = envStr("SO_PATH");
   const automatic = !input && !buildCmd && (command === "prepare" || command === "deploy");
   const ctx = runContext();
+  if (surfpoolTest) {
+    // Prepare and close belong to the deploy review, including on build failures.
+    const workspace = resolve(envStr("GITHUB_WORKSPACE") || ".");
+    const scope = [envStr("GITHUB_WORKFLOW_REF").split("@")[0], envStr("GITHUB_JOB"),
+      relative(workspace, workDir), input ? relative(workDir, resolve(workDir, input)) : "",
+      command === "verify" ? "verify" : "deploy"];
+    ctx.commentScope = createHash("sha256").update(JSON.stringify(scope)).digest("hex").slice(0, 16);
+  }
+  const pr = readEventPayload()?.pull_request;
+  if (pr?.base?.sha && (command === "verify" || command === "deploy")) {
+    ctx.removedTests = await removedTests(workDir, pr.base.sha, pr.head?.sha);
+  }
   let commentPublished = false;
 
   async function publishFailure(details) {
@@ -270,6 +301,7 @@ async function main() {
       litesvmStrict: check === "strict",
       verifyCmdRan: Boolean(details.verifyCmdRan),
       verifyCmdOk: details.verifyCmdOk !== false,
+      surfpool: ctx.surfpool,
       failedStage: details.failedStage,
     });
     const reportObj = {
@@ -313,6 +345,14 @@ async function main() {
     maxBytes = envOptionalInt("MAX_BYTES");
     expectedSha256 = envStr("EXPECTED_SHA256") || undefined;
     if (command !== "close") assert(["off", "warn", "strict"].includes(check), "litesvm-check must be off, warn or strict");
+    if (envRaw("SURFPOOL_TEST") && command !== "close") {
+      assert(surfpoolTest, "surfpool-test requires a non-empty test command.");
+      assert(!envStr("VERIFY_CMD"), "Choose either verify-cmd or surfpool-test.");
+      if (command === "verify") {
+        assert(input, "Offline surfpool-test requires so-path.");
+        assert(envStr("DRAFT_PROGRAM_ID"), "Set DRAFT_PROGRAM_ID to your program's public address for offline surfpool-test.");
+      }
+    }
     if (!automatic && (command === "deploy" || command === "prepare")) assert(input, "so-path input is required for custom builds");
     if (automatic) assert(!expectedSha256, "Provide so-path when pinning expected-sha256");
   } catch (err) {
@@ -546,19 +586,41 @@ async function main() {
 
     let verifyExit = 0;
     if (verifyCmd) {
-      verifyCmdRan = true;
       const verifyEnv = { ...buildEnv };
       if (input) verifyEnv.DRAFT_SO_PATH = resolve(workDir, input);
       if (binarySha256) verifyEnv.DRAFT_SO_SHA256 = binarySha256;
       if (binary) verifyEnv.DRAFT_SO_BYTES = String(binary.length);
       if (reportPath) verifyEnv.DRAFT_REPORT_PATH = resolve(workDir, reportPath);
-      console.log("Running project verification command...");
-      const child = spawnSync("bash", ["-euo", "pipefail", "-c", verifyCmd], {
-        cwd: workDir,
-        stdio: "inherit",
-        env: verifyEnv,
-      });
-      verifyExit = child.status ?? 1;
+      async function runCheck(url, trace) {
+        if (url) {
+          trace.scope = ctx.commentScope;
+          ctx.surfpool = trace;
+          verifyEnv.DRAFT_RPC_URL = verifyEnv.ANCHOR_PROVIDER_URL = verifyEnv.SOLANA_RPC_URL = url;
+        }
+        console.log("Running " + checkName + "...");
+        verifyCmdRan = true;
+        const child = spawn("bash", ["-euo", "pipefail", "-c", verifyCmd], {
+          cwd: workDir, stdio: "inherit", env: verifyEnv,
+        });
+        const [code] = await once(child, "close").catch(() => [1]);
+        if (trace) trace.commandOk = code === 0;
+        return code ?? 1;
+      }
+      if (surfpoolTest) {
+        try {
+          verifyExit = await withSurfpool({
+            bin: envStr("DRAFT_SURFPOOL_BIN"), workDir, programId: verifyEnv.DRAFT_PROGRAM_ID, binary,
+          }, runCheck);
+        } catch (err) {
+          await publishFailure({
+            failedStage: verifyCmdRan ? "binary" : "prepare", failureReason: err.message, binaryBytes: binary?.length, binarySha256,
+            testReceipt, verifyCmdRan, verifyCmdOk: ctx.surfpool?.commandOk ?? false,
+          });
+          throw err;
+        }
+      } else {
+        verifyExit = await runCheck();
+      }
       verifyCmdOk = verifyExit === 0;
       if (binary) {
         let currentBin = null;
@@ -568,7 +630,7 @@ async function main() {
           // Missing/corrupted binary after verify-cmd counts as mutation.
         }
         if (!currentBin || !binary.equals(currentBin)) {
-          const reason = "Program changed during verify-cmd. Upload stopped.";
+          const reason = `Program changed during ${checkName}. Upload stopped.`;
           await publishFailure({
             failedStage: "binary",
             failureReason: reason,
@@ -581,6 +643,16 @@ async function main() {
           });
           throw new Error(reason);
         }
+      }
+    }
+
+    const rollbackPath = envStr("ROLLBACK_RECEIPT");
+    if (rollbackPath) {
+      try {
+        ctx.rollbackReceipt = readWorkspaceJson(workDir, rollbackPath, { maxBytes: MAX_REPORT_BYTES, label: "rollback-receipt" }) ?? {};
+      } catch {
+        // An unreadable optional receipt must never change the independent preview verdict.
+        ctx.rollbackReceipt = {};
       }
     }
 
@@ -621,6 +693,7 @@ async function main() {
 
     const reconciled = reconcileVerification({
       draftReport,
+      surfpool: ctx.surfpool,
       binarySha256,
       testReceipt,
       litesvmStrict: check === "strict",
@@ -637,7 +710,7 @@ async function main() {
           : hasErrorFinding
             ? "Verification report contains a blocking error finding. Upload stopped."
             : verifyCmdRan && !verifyCmdOk
-              ? `verify-cmd exited with status ${verifyExit}. Upload stopped.`
+              ? `${checkName} exited with status ${verifyExit}. Upload stopped.`
               : `Verification report status is ${drEval?.effectiveStatus ?? verifyStatus}. Upload stopped.`;
       await publishFailure({
         failedStage: !drEval?.blocking && !(verifyCmdRan && !verifyCmdOk) && testReceipt ? "litesvm" : "verify",
@@ -802,6 +875,14 @@ async function main() {
     const deployKind = uploaded.status.last_deploy_kind ?? "deploy";
     const previewUrl = uploaded.status.preview_url ?? `${apiUrl.replace(/\/+$/, "")}/draft/p/${lease.program_id}`;
     const canSimulate = !idlError && Array.isArray(idl?.instructions) && idl.instructions.length > 0;
+    const rawIdlIxs = Array.isArray(idl?.instructions)
+      ? idl.instructions
+      : Array.isArray(idl?.program?.instructions)
+        ? idl.program.instructions
+        : [];
+    const idlInstructions = !idlError
+      ? rawIdlIxs.map((ix) => (typeof ix?.name === "string" ? ix.name.trim() : "")).filter(Boolean)
+      : [];
 
     const reportObj = {
       kind: "deployed",
@@ -816,6 +897,7 @@ async function main() {
       canSimulate,
       examples: canSimulate ? parsedExamples.examples : [],
       idlFailed: Boolean(idlError),
+      idlInstructions,
       receiptUploaded: Boolean(receiptUrl),
       receiptFailed: Boolean(receiptError),
       rentFrontedSol: uploaded.status.rent_fronted_sol ?? null,

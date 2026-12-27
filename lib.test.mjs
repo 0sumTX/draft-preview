@@ -465,6 +465,8 @@ test("a missing LiteSVM check never uploads a binary in strict mode", async (t) 
 
 test("both quick starts match the installer and automatic and custom builds use the cached sBPF v3 tools", () => {
   const read = (file) => readFileSync(new URL(file, import.meta.url), "utf8");
+  const release = JSON.parse(read("package.json")).version;
+  assert.ok(read(".github/workflows/preview.yml").includes(`uses: 0sumTX/draft-preview@v${release}\n`));
   const version = read("action.yml").match(/download\/(v[\d.]+)\/platform-tools-linux-x86_64/)[1];
   const readme = read("README.md");
   assert.ok(readme.includes("## Add Draft"));
@@ -740,7 +742,7 @@ test("formatComment includes sticky marker and renders deployed, upgraded, and c
   }
 });
 
-async function deployFixture(t, { unchanged = false, leaseStatus = {}, rejectIdl = false, onchainVerify = "verified", prHeadSha = null } = {}) {
+async function deployFixture(t, { unchanged = false, leaseStatus = {}, rejectIdl = false, onchainVerify = "verified", prHeadSha = null, programInfo = null } = {}) {
   const root = mkdtempSync(join(tmpdir(), "draft-preview-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const project = join(root, "program");
@@ -752,6 +754,7 @@ async function deployFixture(t, { unchanged = false, leaseStatus = {}, rejectIdl
   const comments = [];
   const reservations = [];
   let currentPrHeadSha = prHeadSha;
+  let unavailableMethod;
   let deployed = unchanged;
   let liveSha = hash;
   const server = createServer(async (req, res) => {
@@ -763,6 +766,7 @@ async function deployFixture(t, { unchanged = false, leaseStatus = {}, rejectIdl
       res.writeHead(status, { "content-type": "application/json", ...extraHeaders }).end(JSON.stringify(data));
     // Mock GitHub PR comments & pull metadata endpoints on the same loopback server
     if (req.url.startsWith("/repos/")) {
+      if (req.method === unavailableMethod) return send({}, 503);
       if (req.method === "GET" && /\/pulls\/\d+$/.test(req.url)) {
         return currentPrHeadSha ? send({ head: { sha: currentPrHeadSha } }) : send({ error: "not_found" }, 404);
       }
@@ -793,7 +797,7 @@ async function deployFixture(t, { unchanged = false, leaseStatus = {}, rejectIdl
       }
       return send({ verified: true, status: "verified", commitment: "finalized", onchain_sha256: liveSha, onchain_bytes: 48, last_deployed_slot: 535115462 });
     }
-    if (req.method === "GET") return send(deployed ? { status: "deployed", binary_sha256: liveSha, max_bytes: 64, rent_fronted_sol: "0.000950175", ...leaseStatus } : { status: "ready" });
+    if (req.method === "GET") return send(deployed ? { status: "deployed", binary_sha256: liveSha, max_bytes: 64, rent_fronted_sol: "0.000950175", ...leaseStatus, ...(programInfo ? { program_info: programInfo } : {}) } : { status: "ready" });
     if (req.headers.authorization !== `Bearer ${LEASE.lease_secret}`) return send({}, 401);
     if (req.method === "POST" && path === "/extend") {
       if (!leaseStatus.expires_at) return send({ error: "extension_too_early" }, 409);
@@ -826,7 +830,8 @@ async function deployFixture(t, { unchanged = false, leaseStatus = {}, rejectIdl
   const deploy = (idlPath = "") => run("deploy", { IDL_PATH: idlPath });
   const file = join(project, "test.json");
   writeFileSync(file, JSON.stringify({ instructions: [{ name: "check" }] }));
-  return { requests, reservations, comments, deploy, file, apiUrl, run, outputs, hash, project, setPrHeadSha: (sha) => { currentPrHeadSha = sha; } };
+  return { requests, reservations, comments, deploy, file, apiUrl, run, outputs, hash, project,
+    setPrHeadSha: (sha) => { currentPrHeadSha = sha; }, failGithub: method => { unavailableMethod = method; } };
 }
 
 async function automaticBuildFixture(t) {
@@ -1273,15 +1278,23 @@ test("init installs the complete PR workflow once without replacing an existing 
   assert.equal(readFileSync(output, "utf8"), "existing: custom\n");
 });
 
-test("cli deploy refreshes a renewed lease file without reserving a replacement", async (t) => {
+test("cli deploy refreshes an activity extension once, even for an unchanged program, without reserving a replacement", async (t) => {
   const expires_at = "2035-01-08T00:00:00.000Z";
-  const { project, apiUrl, reservations } = await deployFixture(t, { unchanged: true, leaseStatus: { expires_at } });
+  const hint = {
+    trigger: "activity_extended",
+    headline: "Your program is getting used",
+    message: "We've automatically extended your deployment to seven days. Same program ID. Nothing to do.",
+  };
+  const { project, apiUrl, reservations } = await deployFixture(t, { unchanged: true, leaseStatus: { expires_at, hint } });
   const file = join(project, "saved.json");
   writeFileSync(file, JSON.stringify({ ...LEASE, expires_at: "2000-01-01T00:00:00.000Z" }));
   const cli = fileURLToPath(new URL("./cli.mjs", import.meta.url));
-  const { stdout } = await promisify(execFile)(process.execPath, [cli, "deploy", join(project, "test.so"), "--api-url", apiUrl, "--lease", file]);
+  const deploy = () => promisify(execFile)(process.execPath, [cli, "deploy", join(project, "test.so"), "--api-url", apiUrl, "--lease", file]);
+  const { stdout } = await deploy();
   assert.ok(stdout.includes(expires_at));
+  assert.ok(stdout.includes(hint.headline + "\n\n" + hint.message));
   assert.equal(JSON.parse(readFileSync(file)).expires_at, expires_at);
+  assert.ok(!(await deploy()).stdout.includes(hint.headline));
   assert.deepEqual(reservations, []);
 });
 
@@ -1387,6 +1400,16 @@ test("parseDraftReport enforces fail-closed status and sanitizes untrusted text"
 
   assert.equal(parseDraftReport({ schema: "wrong", status: "passed" }).ok, false);
   assert.equal(parseDraftReport({ schema: "0tx.draft.report.v1", status: "passed", binary_sha256: "not-hex" }).ok, false);
+});
+
+test("a zero max CU delta names its transaction without implying zero compute used", () => {
+  const { report } = parseDraftReport({
+    schema: "0tx.draft.report.v1",
+    status: "changed",
+    compute: { status: "improved", baseline_cu: 225264, candidate_cu: 198259, max_delta_cu: 0, worst_case: "tx-42" },
+  });
+  const comment = formatComment({ kind: "verify", draftReport: report });
+  assert.match(comment, /225,264 → 198,259 CU \(-12\.0%\) · max Δ 0 CU on `tx-42`/);
 });
 
 test("parseExamples validates single and multi-instruction IDL targets and rejects spoofed queries", () => {
@@ -1508,7 +1531,7 @@ test("full Crust launchpad PR lifecycle updates one sticky comment across deploy
   assert.match(c1, new RegExp(`\\[Try buy \\(1 SOL\\)\\]\\(${apiUrl}/draft/p/${LEASE.program_id}#idl\\?ix=buy&amount_lamports=1000000000\\)`));
   assert.match(c1, new RegExp(`\\[Try graduate\\]\\(${apiUrl}/draft/p/${LEASE.program_id}#idl\\?ix=graduate\\)`));
   assert.match(c1, /On-chain verified \(finalized, slot 535,115,462\) · Report binary SHA-256 matched/);
-  assert.match(c1, /Improved · 7,285 → 1,210 CU \(-83\.4%\) · max -6,075 CU · budget ≤ 2,000 CU/);
+  assert.match(c1, /Improved · 7,285 → 1,210 CU \(-83\.4%\) · max Δ -6,075 CU · budget ≤ 2,000 CU/);
   assert.match(c1, /\| \*\*Unchecked\*\* \| Local LiteSVM state only \|/);
   assert.match(c1, /Runs \(1\)/);
   assert.match(c1, /Run 42 · attempt 1/);
@@ -2841,6 +2864,76 @@ globalThis.fetch = async (url, options = {}) => {
   assert.doesNotMatch(saved.body, /Reviewed by 0txio/);
 });
 
+test("PR comment prefers uploaded IDL instruction names over server .rodata program_info and falls back when no IDL is attached", async (t) => {
+  const noisyProgramInfo = {
+    framework: "anchor",
+    instructions: ["InitializeMarket", "CreateUserAccount", "PlaceOrder", "CancelOrder", "SettleFundssol"],
+    ecosystems: [],
+  };
+  const { comments, run, project } = await deployFixture(t, { programInfo: noisyProgramInfo });
+  writeFileSync(
+    join(project, "clob.json"),
+    JSON.stringify({
+      instructions: [
+        { name: "initialize_market", accounts: [], args: [] },
+        { name: "create_user_account", accounts: [], args: [] },
+        { name: "place_order", accounts: [], args: [] },
+        { name: "cancel_order", accounts: [], args: [] },
+        { name: "settle_funds", accounts: [], args: [] },
+      ],
+    }),
+  );
+
+  // With Anchor IDL: displays clean IDL names instead of noisy .rodata guesses
+  await run("deploy", {
+    IDL_PATH: "clob.json",
+    COMMENT: "true",
+    GH_TOKEN: "mock-token",
+    PR_NUMBER: "1",
+    GITHUB_REPOSITORY: "org/clob",
+    GITHUB_SHA: "1".repeat(40),
+    GITHUB_RUN_ID: "10",
+    GITHUB_RUN_ATTEMPT: "1",
+  });
+  assert.equal(comments.length, 1);
+  assert.match(
+    comments[0].body,
+    /- \*\*Instructions:\*\* `initialize_market`, `create_user_account`, `place_order`, `cancel_order`, `settle_funds`/,
+  );
+  assert.doesNotMatch(comments[0].body, /SettleFundssol/);
+
+  // Without IDL: falls back to server program_info.instructions
+  await run("deploy", {
+    COMMENT: "true",
+    GH_TOKEN: "mock-token",
+    PR_NUMBER: "1",
+    GITHUB_REPOSITORY: "org/clob",
+    GITHUB_SHA: "2".repeat(40),
+    GITHUB_RUN_ID: "11",
+    GITHUB_RUN_ATTEMPT: "1",
+  });
+  assert.match(comments[0].body, /- \*\*Instructions:\*\* `InitializeMarket`, `CreateUserAccount`/);
+
+  // Codama IDL (`idl.program.instructions`) works when passed via formatComment too
+  const codamaMd = formatComment({
+    kind: "deployed",
+    changed: true,
+    deployKind: "deploy",
+    programId: LEASE.program_id,
+    explorer: `https://explorer.solana.com/address/${LEASE.program_id}?cluster=devnet`,
+    previewUrl: `https://0tx.io/draft/p/${LEASE.program_id}`,
+    commitSha: "3".repeat(40),
+    binaryBytes: 1024,
+    binarySha256: "a".repeat(64),
+    leaseId: LEASE.id,
+    expiresAt: LEASE.expires_at,
+    idlInstructions: ["init_pool", "swap"],
+    programInfo: noisyProgramInfo,
+  });
+  assert.match(codamaMd, /- \*\*Instructions:\*\* `init_pool`, `swap`/);
+  assert.doesNotMatch(codamaMd, /SettleFundssol/);
+});
+
 test("standalone PRs restore one encrypted lease on a fresh runner and close it on merge", async (t) => {
   const { run, project, reservations, requests } = await deployFixture(t);
   const { directIdentity } = await import("./lib.mjs");
@@ -2887,4 +2980,216 @@ test("standalone identity avoids third-party APIs and stops on failed identity e
   for (const response of [jsonRes({}, 503), jsonRes({ lease_key: "invalid" })]) {
     await assert.rejects(directIdentity(env, async (_, init) => init.method === "GET" ? jsonRes({value:"test"}) : response), /Draft could not/);
   }
+});
+
+test("Draft shows the independent rollback warning only for a matching offline loader receipt", async (t) => {
+  const { run, hash, project, requests, outputs } = await deployFixture(t);
+  const baseline = "a".repeat(64);
+  const receipt = {
+    schema: "0tx.drill.receipt.v1", verdict: "matched",
+    target: { network: "solana-mainnet", program_id: LEASE.program_id, live_sha256: baseline, live_sbpf_version: 0 },
+    candidate: { sha256: hash, sbpf_version: 3 },
+    exact_rollback: {
+      schema: "0tx.exact_rollback.v1", scope: "loader_v3_code_reinstallability_only",
+      engine: { runner: "loader-rollback" },
+      feature_set: { profile: "strict_mainnet_deployment_simd0500", simd0500_active: true,
+        simd0500_account_verified: true, simd0500_runtime_flag_active: true, feature_set_sha256: "c".repeat(64) },
+      bound_artifacts: { baseline_sha256: baseline, candidate_sha256: hash, baseline_sbpf_version: 0, candidate_sbpf_version: 3 },
+      forward_status: "succeeded", status: "blocked", reason: "sbpf_version_disabled",
+      forward_a_to_b: { attempted: true, ok: true, committed_in_memory: true, matches_b_exact: true, full_payload_sha256: "d".repeat(64) },
+      rollback_b_to_a: { attempted: true, ok: false, committed_in_memory: false, matches_b_exact: true,
+        classified_failure: "sbpf_version_disabled", full_payload_sha256: "d".repeat(64) },
+    },
+  };
+  const summary = join(project, "summary.md");
+  writeFileSync(join(project, "nightly.json"), JSON.stringify(receipt));
+  await run("verify", { ROLLBACK_RECEIPT: "nightly.json", GITHUB_STEP_SUMMARY: summary, VERIFY_CMD: "true" });
+  assert.match(readFileSync(summary, "utf8"), /Exact rollback blocked.*sBPF v0.*v3/);
+  assert.match(readFileSync(outputs, "utf8"), /verify-status=passed/);
+  assert.deepEqual(requests, []);
+  const render = r => formatComment({ kind: "deployed", binarySha256: hash, rollbackReceipt: r });
+  assert.match(render(receipt), /Exact rollback blocked/);
+  assert.doesNotMatch(render(undefined), /Exact rollback/);
+  const restored = structuredClone(receipt);
+  restored.target.live_sbpf_version = restored.exact_rollback.bound_artifacts.baseline_sbpf_version = 3;
+  Object.assign(restored.exact_rollback, {
+    status: "restored", reason: "exact_a_restored",
+    rollback_b_to_a: { attempted: true, ok: true, committed_in_memory: true, matches_a_exact: true, trailing_padding_all_zero: true },
+  });
+  assert.match(render(restored), /Previous code restored offline.*remain unchecked/);
+  restored.exact_rollback.rollback_b_to_a.matches_a_exact = false;
+  assert.match(render(restored), /Exact rollback unconfirmed/);
+  for (const change of [
+    r => { r.candidate.sha256 = "f".repeat(64); },
+    r => { r.target.live_sha256 = "e".repeat(64); },
+    r => { r.exact_rollback.bound_artifacts.candidate_sha256 = "b".repeat(64); },
+    r => { r.exact_rollback.feature_set.simd0500_active = false; },
+    r => { r.exact_rollback.forward_a_to_b.ok = false; },
+    r => { r.exact_rollback.rollback_b_to_a.attempted = false; },
+    r => { r.exact_rollback.rollback_b_to_a.ok = true; },
+    r => { delete r.exact_rollback; },
+  ]) {
+    const copy = structuredClone(receipt);
+    change(copy);
+    assert.match(render(copy), /Exact rollback unconfirmed/);
+    assert.doesNotMatch(render(copy), /Exact rollback blocked|restored offline/);
+  }
+});
+
+test("Surfpool rejects ambiguous commands and missing verify inputs without reserving or uploading", async (t) => {
+  const { run, requests, reservations } = await deployFixture(t);
+  const options = { SURFPOOL_TEST: "exit 42" };
+  await assert.rejects(run("prepare", { SURFPOOL_TEST: "  " }), /non-empty test command/);
+  await assert.rejects(run("prepare", { ...options, VERIFY_CMD: "true" }), /either verify-cmd or surfpool-test/i);
+  await assert.rejects(run("verify", { ...options, SO_PATH: "" }), /so-path/);
+  await assert.rejects(run("verify", options), /DRAFT_PROGRAM_ID/);
+  assert.deepEqual(requests, []);
+  assert.deepEqual(reservations, []);
+});
+
+test("A txtx.yml alone does not change the usual verify command", async (t) => {
+  const { project, run } = await deployFixture(t);
+  writeFileSync(join(project, "txtx.yml"), "invalid: [");
+  const { stdout } = await run("verify", { VERIFY_CMD: "true" });
+  assert.doesNotMatch(stdout, /Surfpool/);
+});
+
+test("Surfpool refuses remote localnet endpoints before the test runs", async (t) => {
+  const { project, run, requests } = await deployFixture(t);
+  writeFileSync(join(project, "txtx.yml"), "environments:\n  localnet:\n    svm_api_url: https://example.com/private\n");
+  await assert.rejects(run("deploy", { SURFPOOL_TEST: "exit 42" }), /loopback/);
+  assert.deepEqual(requests, []);
+});
+
+test("Only a Surfpool run that observed the target can resolve a prior Surfpool failure", () => {
+  const failed = formatComment({kind:"failed", failedStage:"verify", surfpool:{calls:0}, verifyCmdRan:true, verifyCmdOk:false});
+  const previousEvidence = parseEvidenceLocator(failed);
+  const fixed = {kind:"verify", previousEvidence, verifyCmdRan:true, verifyCmdOk:true};
+  assert.match(failed, /Surfpool/);
+  assert.match(formatComment(fixed), /remains unresolved/);
+  assert.match(formatComment({...fixed,surfpool:{calls:0}}), /remains unresolved/);
+  assert.doesNotMatch(formatComment({...fixed,surfpool:{calls:1, failed:0}}), /remains unresolved/);
+});
+
+test("Surfpool reports an observed call without inventing missing CU", () => {
+  const body = formatComment({kind:"verify", surfpool:{calls:1,failed:0}, verifyCmdRan:true, verifyCmdOk:true});
+  assert.match(body, /1 call observed/);
+  assert.match(body, /Test command passed · program invoked/);
+  assert.match(body, /CU unavailable/);
+  assert.doesNotMatch(body, /0 CU|invocation unconfirmed/);
+});
+
+test("Surfpool uses the repo's local port, rejects mismatches and stops before the preview upload on failure", async (t) => {
+  const { project, run, requests, hash, outputs, failGithub, comments } = await deployFixture(t);
+  const server = createServer();
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const port = server.address().port;
+  const bin = join(project, "surfpool");
+  const url = "http://127.0.0.1:" + port;
+  writeFileSync(join(project, "txtx.yml"), [
+    "runbooks: [{name: ignored, location: runbooks/deploy.tx}]",
+    "environments:", "  localnet:", "    rpc_api_url: " + url, "  mainnet:", "    rpc_api_url: https://example.com",
+  ].join("\n"));
+  writeFileSync(bin, "#!" + process.execPath + "\n" + [
+    'const http = require("node:http"), fs = require("node:fs"), assert = require("node:assert/strict");',
+    'assert.equal(process.cwd(), fs.realpathSync(process.env.HOME));',
+    'assert(!process.env.GH_TOKEN && !fs.existsSync("txtx.yml"));',
+    'for (const flag of ["--offline", "--no-deploy", "--ci"]) assert(process.argv.includes(flag));',
+    'let bytes;',
+    'http.createServer(async (req, res) => {',
+    '  let raw = ""; for await (const chunk of req) raw += chunk;',
+    '  const {method, params} = JSON.parse(raw); let result = "ok";',
+    '  const target = "Program ' + LEASE.program_id + ' ";',
+    '  if (method === "simulateTransaction") result = {value:{unitsConsumed:9999,logs:[',
+    '    "Program log: " + target + "invoke [1]", "Program other invoke [1]",',
+    '    target + "invoke [2]", target + "consumed 118 of 200000 compute units", target + "success",',
+    '    "Program other consumed 9999 of 200000 compute units", "Program other success"]}};',
+    '  if (method === "sendTransaction") result = "2".repeat(88);',
+    '  if (method === "getTransaction") result = {meta:{logMessages:[',
+    '    target + "invoke [1]", target + "consumed 108 of 200000 compute units", target + "failed: custom program error: 0x1770"]}};',
+    '  if (method === "surfnet_writeProgram") {',
+    '    assert.equal(params[0], "' + LEASE.program_id + '");',
+    '    const header = Buffer.alloc(45); header[0] = 3;',
+    '    bytes = Buffer.concat([header, Buffer.from(params[1], "hex")]);',
+    '  } else if (method === "getAccountInfo") {',
+    '    if (fs.existsSync(__dirname + "/changed")) bytes[45] = 0;',
+    '    result = {value: params[0] === "data" ? {data:[bytes.toString("base64"),"base64"]} :',
+    '      {executable:true, data:{parsed:{info:{programData:"data"}}}}};',
+    '  }',
+    '  res.end(JSON.stringify({jsonrpc:"2.0",id:1,result}));',
+    '}).listen(Number(process.argv[process.argv.indexOf("--port")+1]), "127.0.0.1");',
+  ].join("\n"), {mode:0o755});
+  const options = {DRAFT_SURFPOOL_BIN:bin, GH_TOKEN:"unavailable-to-tests", DRAFT_PROGRAM_ID:LEASE.program_id};
+  try {
+    await assert.rejects(run("verify", {...options, SURFPOOL_TEST:"true"}), /port unavailable/);
+  } finally {
+    server.close();
+    await once(server, "close");
+  }
+  await assert.rejects(run("deploy", {...options, SURFPOOL_TEST:"exit 42"}), /surfpool-test exited with status 42/);
+  await assert.rejects(run("deploy", {...options, SURFPOOL_TEST:"touch changed"}), /program bytes differ/);
+  rmSync(join(project, "changed"));
+  assert.deepEqual(requests, []);
+  const env = {...options, SURFPOOL_TEST: [
+    'test "$DRAFT_RPC_URL" = "' + url + '"', 'test "$ANCHOR_PROVIDER_URL" = "$DRAFT_RPC_URL"',
+    'test "$SOLANA_RPC_URL" = "$DRAFT_RPC_URL"', 'test "$DRAFT_SO_SHA256" = "' + hash + '"',
+    'test -z "${GH_TOKEN:-}"', 'test -f "$DRAFT_SO_PATH"',
+  ].join("\n")};
+  const {stdout} = await run("verify", env);
+  assert.match(stdout, /Program invocation unconfirmed/i);
+  assert.match(stdout, /Test command passed/);
+  assert.doesNotMatch(stdout, /Verification passed|\d+ CU/);
+  assert.match(readFileSync(outputs, "utf8"), /verify-status=incomplete\nstatus=incomplete/);
+  assert.match(stdout, /Surfpool program bytes matched the build before and after the test/);
+  writeFileSync(join(project, "report.json"), JSON.stringify({
+    schema: "0tx.draft.report.v1", status: "passed", suite: "Swap minimum", checks: { passed: 2 },
+  }));
+  const unconfirmed = await run("deploy", { ...env, SURFPOOL_TEST: 'echo "Program ' + LEASE.program_id + ' invoke [1]"', REPORT_PATH: "report.json" });
+  assert.match(unconfirmed.stdout, /Preview live · program invocation unconfirmed/i);
+  assert.equal(parseEvidenceLocator(unconfirmed.stdout).verify, "incomplete");
+  assert.ok(requests.some(line => line.startsWith("PUT ")));
+  requests.length = 0;
+  writeFileSync(join(project, "run.mjs"), [
+    'for (const method of process.argv.length > 2 ? process.argv.slice(2) : ["simulateTransaction", "sendTransaction"]) {',
+    '  const r = await fetch(process.env.DRAFT_RPC_URL, {method:"POST", headers:{"content-type":"application/json"},',
+    '    body:JSON.stringify({jsonrpc:"2.0", id:1, method, params:[]})});',
+    '  if (!(await r.json()).result) throw Error("missing RPC result");',
+    '}',
+  ].join("\n"));
+  env.SURFPOOL_TEST = process.execPath + " run.mjs";
+  const reported = await run("verify", { ...env, REPORT_PATH: "report.json" });
+  assert.match(reported.stdout, /Test command passed on Surfpool · .*Swap minimum.*2\/2 passed/);
+  assert.match(reported.stdout, /2 calls observed/);
+  assert.match(reported.stdout, /118 CU.*108 CU/);
+  assert.doesNotMatch(reported.stdout, /9999 CU|invocation unconfirmed/);
+  assert.match(readFileSync(outputs, "utf8"), /surfpool-invocations=2\nsurfpool-max-cu=118/);
+  const [diagnosis] = readFileSync(outputs, "utf8").matchAll(/^surfpool-diagnosis=(.+)$/gm);
+  assert.deepEqual(JSON.parse(diagnosis[1]), {current:{cu:118, cpis:0, cpi_cu:0, logs:0, estimated_log_cu:0}});
+  assert.equal(parseEvidenceLocator(reported.stdout).verify, "passed");
+  assert.deepEqual(requests, []);
+  const deployed = await run("deploy", {...env, DRAFT_PROGRAM_ID:"ignored"});
+  assert.match(deployed.stdout, /Test command passed/);
+  assert.match(deployed.stdout, /118 CU.*108 CU/);
+  assert.equal(parseEvidenceLocator(deployed.stdout).verify, "passed");
+  assert.ok(!requests.some(line => line.startsWith("PUT ")), "An identical build should reuse the upload");
+
+  const pr = {...env, COMMENT:"true", PR_NUMBER:"9", GITHUB_REPOSITORY:"org/repo",
+    GITHUB_WORKFLOW_REF:"org/repo/.github/workflows/vault.yml@refs/pull/9/merge"};
+  await run("verify", pr);
+  const reduced = {...pr, SURFPOOL_TEST:env.SURFPOOL_TEST+" simulateTransaction", SO_PATH:"./test.so"};
+  await run("verify", {...reduced, GITHUB_WORKFLOW_REF:"org/repo/.github/workflows/other.yml@refs/pull/9/merge"});
+  assert.equal(comments.length, 2);
+  for (const failure of ["PATCH", undefined]) {
+    failGithub(failure);
+    writeFileSync(outputs, "");
+    const result = await run("verify", reduced);
+    assert.match(result.stdout, /No longer tested.*rejected call/);
+    assert.match(readFileSync(outputs,"utf8"), /coverage-warning=true[\s\S]*verify-status=incomplete\nstatus=incomplete/);
+    assert.equal(Boolean(parseEvidenceLocator(comments[0].body).coverageWarning), !failure);
+  }
+  failGithub("GET");
+  const unavailable = await run("verify", pr);
+  assert.match(unavailable.stdout, /history unavailable/i);
+  assert.equal(parseEvidenceLocator(unavailable.stdout).verify, "incomplete");
 });

@@ -28,7 +28,9 @@ import {
 
 const USAGE = `0tx draft CLI — Solana devnet previews & verification with 0 SOL (https://0tx.io/draft)
 
-Free CLI leases last 7 days with --max-bytes 65536 or less, otherwise 1 day. No renewals.
+Free CLI leases start at 7 days with --max-bytes 65536 or less, otherwise 1 day.
+Two successful devnet transactions invoking your program at least an hour apart
+during day one can extend a one-day lease to 7 days total. Check status for the expiry.
 Upload within one hour to keep the ID.
 GitHub Action previews start with seven days and support two seven-day renewals.
 
@@ -95,7 +97,8 @@ function requireLease(path) {
 
 function printHint(hint) {
   if (!hint || typeof hint.message !== "string" || !hint.message) return;
-  const head = typeof hint.headline === "string" && hint.headline ? `${hint.headline} ` : "";
+  const separator = hint.trigger === "activity_extended" ? "\n\n" : " ";
+  const head = typeof hint.headline === "string" && hint.headline ? hint.headline + separator : "";
   const contact = typeof hint.contact === "string" && hint.contact ? ` (${hint.contact})` : "";
   console.log(`\n${head}${hint.message}${contact}`);
 }
@@ -193,7 +196,7 @@ async function main() {
       const receiptRes = await uploadReceiptFile({ apiUrl, lease, receipt: receiptObj });
       console.log(`Test Receipt: ${receiptRes.receipt_url}`);
     }
-    if (out.changed) printHint(s.hint);
+    if (s.hint?.trigger === "activity_extended" ? lease.expires_at !== existing?.expires_at : out.changed) printHint(s.hint);
     return;
   }
 

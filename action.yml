@@ -26,8 +26,16 @@ inputs:
     description: "Optional shell command to run your project's own tests, replay, or verification tooling before upload (receives DRAFT_SO_PATH, DRAFT_SO_SHA256, DRAFT_REPORT_PATH)."
     required: false
     default: ""
+  surfpool-test:
+    description: "Run this command against the PR binary on an offline local Surfpool before upload. Replaces verify-cmd. Linux x64 only."
+    required: false
+    default: ""
   report-path:
-    description: "Optional path (relative to working-directory) to a structured 0tx.draft.report.v1 JSON report produced by verify-cmd or an earlier step."
+    description: "Optional path (relative to working-directory) to a 0tx.draft.report.v1 JSON report produced by verify-cmd, surfpool-test or an earlier step."
+    required: false
+    default: ""
+  rollback-receipt:
+    description: "Optional workspace path to a Nightly Drill receipt. Show the offline code reinstall check independently of the PR tests."
     required: false
     default: ""
   litesvm-check:
@@ -47,7 +55,7 @@ inputs:
     required: false
     default: "auto"
   working-directory:
-    description: "Working directory for build-cmd, verify-cmd, so-path, idl-path and report-path."
+    description: "Working directory for build-cmd, verify-cmd, surfpool-test, so-path, idl-path, report-path and rollback-receipt."
     required: false
     default: "."
   max-bytes:
@@ -143,6 +151,21 @@ outputs:
   verify-status:
     description: "passed, changed, failed, incomplete, observations, skipped, or untested."
     value: ${{ steps.deploy.outputs.verify-status || steps.verify.outputs.verify-status || steps.prepare.outputs.verify-status }}
+  coverage-warning:
+    description: "True for a missing test name, a new focus filter or an unresolved loss of Surfpool coverage. Also check verify-status."
+    value: ${{ steps.deploy.outputs.coverage-warning || steps.verify.outputs.coverage-warning || steps.prepare.outputs.coverage-warning }}
+  surfpool-invocations:
+    description: "Completed calls to the PR program observed in local Surfpool logs. Empty when the command did not run."
+    value: ${{ steps.deploy.outputs.surfpool-invocations || steps.verify.outputs.surfpool-invocations }}
+  surfpool-max-cu:
+    description: "Largest observed compute units for one PR program invocation, including rejected calls. Empty if unmeasured."
+    value: ${{ steps.deploy.outputs.surfpool-max-cu || steps.verify.outputs.surfpool-max-cu }}
+  surfpool-diagnosis:
+    description: "JSON for a successful call with measured CU, direct CPI costs, estimated logging costs and an optional same-PR comparison. Empty when unavailable."
+    value: ${{ steps.deploy.outputs.surfpool-diagnosis || steps.verify.outputs.surfpool-diagnosis }}
+  surfpool-contention:
+    description: "JSON comparing account conflicts among matched transaction pairs on this PR. Empty when unavailable. Advisory only."
+    value: ${{ steps.deploy.outputs.surfpool-contention || steps.verify.outputs.surfpool-contention }}
   expires-at:
     description: "ISO-8601 lease expiry timestamp."
     value: ${{ steps.deploy.outputs.expires-at || steps.extend.outputs.expires-at || steps.prepare.outputs.expires-at }}
@@ -201,6 +224,22 @@ runs:
         GH_TOKEN: ${{ inputs.github-token }}
         DRAFT_APP_SLUG: ${{ inputs.app-slug }}
       run: node "$GITHUB_ACTION_PATH/check-pr.mjs"
+
+    - name: Install Surfpool for local tests
+      if: (steps.ctx.outputs.mode == 'deploy' || steps.ctx.outputs.mode == 'verify') && inputs.surfpool-test != ''
+      id: surfpool
+      shell: bash
+      working-directory: ${{ runner.temp }}
+      run: |
+        if [[ "$RUNNER_OS/$RUNNER_ARCH" != Linux/X64 ]]; then
+          echo "::error::surfpool-test requires Linux x64. Use ubuntu-24.04."
+          exit 1
+        fi
+        cd "$(mktemp -d "$RUNNER_TEMP/draft-surfpool.XXXXXXXX")"
+        curl -fsSL --retry 3 https://github.com/solana-foundation/surfpool/releases/download/v1.12.0/surfpool-linux-x64.tar.gz -o surfpool.tar.gz
+        echo 'a575087a7e8c432510dd7bdd4b53fb4dcfc7a5dc28ae48420c21534ea689f306  surfpool.tar.gz' | sha256sum -c -
+        tar -xzf surfpool.tar.gz
+        echo "bin=$PWD/surfpool" >> "$GITHUB_OUTPUT"
 
     - name: Cache Solana build tools
       id: sbf-cache
@@ -282,6 +321,9 @@ runs:
       if: steps.ctx.outputs.mode == 'close'
       shell: bash
       env:
+        WORKING_DIRECTORY: ${{ inputs.working-directory }}
+        SO_PATH: ${{ inputs.so-path }}
+        SURFPOOL_TEST: ${{ inputs.surfpool-test }}
         API_URL: ${{ inputs.api-url }}
         LEASE_FILE: ${{ steps.ctx.outputs.lease-file }}
         LEASE_ENC_FILE: ${{ steps.ctx.outputs.enc-file }}
@@ -304,6 +346,8 @@ runs:
         MAX_BYTES: ${{ inputs.max-bytes }}
         WORKING_DIRECTORY: ${{ inputs.working-directory }}
         BUILD_CMD: ${{ inputs.build-cmd }}
+        SURFPOOL_TEST: ${{ inputs.surfpool-test }}
+        VERIFY_CMD: ${{ inputs.verify-cmd }}
         LITESVM_CHECK: ${{ inputs.litesvm-check }}
         LITESVM_RECEIPT_PATH: ${{ inputs.litesvm-receipt }}
         LITESVM_BASE_RECEIPT: ${{ inputs.litesvm-base }}
@@ -345,7 +389,10 @@ runs:
         WORKING_DIRECTORY: ${{ inputs.working-directory }}
         BUILD_CMD: ${{ inputs.build-cmd }}
         VERIFY_CMD: ${{ inputs.verify-cmd }}
+        SURFPOOL_TEST: ${{ inputs.surfpool-test }}
+        DRAFT_SURFPOOL_BIN: ${{ steps.surfpool.outputs.bin }}
         REPORT_PATH: ${{ inputs.report-path }}
+        ROLLBACK_RECEIPT: ${{ inputs.rollback-receipt }}
         EXAMPLES: ${{ inputs.examples }}
         LITESVM_CHECK: ${{ inputs.litesvm-check }}
         LITESVM_RECEIPT_PATH: ${{ inputs.litesvm-receipt }}
@@ -375,7 +422,10 @@ runs:
         WORKING_DIRECTORY: ${{ inputs.working-directory }}
         BUILD_CMD: ${{ inputs.build-cmd }}
         VERIFY_CMD: ${{ inputs.verify-cmd }}
+        SURFPOOL_TEST: ${{ inputs.surfpool-test }}
+        DRAFT_SURFPOOL_BIN: ${{ steps.surfpool.outputs.bin }}
         REPORT_PATH: ${{ inputs.report-path }}
+        ROLLBACK_RECEIPT: ${{ inputs.rollback-receipt }}
         LITESVM_CHECK: ${{ inputs.litesvm-check }}
         LITESVM_RECEIPT_PATH: ${{ inputs.litesvm-receipt }}
         LITESVM_BASE_RECEIPT: ${{ inputs.litesvm-base }}

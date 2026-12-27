@@ -322,6 +322,7 @@ export function reconcileVerification({
   litesvmStrict = false,
   verifyCmdRan = false,
   verifyCmdOk = true,
+  surfpool = null,
   failedStage = null,
 } = {}) {
   const drEval = draftReport ? evaluateDraftReport(draftReport, binarySha256) : null;
@@ -339,8 +340,11 @@ export function reconcileVerification({
     if (!verifyCmdOk) {
       signals.push("failed");
       if (drEval && drEval.effectiveStatus !== "failed") {
-        contradiction = `verify-cmd exited non-zero despite report status "${drEval.effectiveStatus}"`;
+        contradiction = `The test command exited non-zero despite report status "${drEval.effectiveStatus}"`;
       }
+    } else if (surfpool && (!surfpool.calls || surfpool.calls === surfpool.failed)) {
+      // A reference program may have handled every successful case.
+      signals.push("incomplete");
     } else if (!drEval && failedStage !== "report") {
       signals.push("passed");
     }

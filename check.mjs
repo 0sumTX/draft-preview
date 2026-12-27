@@ -5,6 +5,8 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "no
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { isTest } from "./coverage.mjs";
+export { isTest };
 
 // Use the workspace's locked parser in development. A standalone Action has no
 // node_modules. Never resolve a compiler, plugins or tsconfig from the PR.
@@ -39,9 +41,26 @@ const configIndex = new Map([
   ["getEpochInfo", 0], ["getVoteAccounts", 0], ["getSlot", 0], ["getBlockHeight", 0],
 ]);
 
-export function isTest(file) {
-  return /^[\w./-]+$/.test(file) && !file.split("/").includes("..") &&
-    /(?:^|\/)(?:__tests__|tests?)\/|[.-](?:test|spec)\./.test(file) && /\.[cm]?[jt]sx?$/.test(file);
+export function namedTests(file, source) {
+  const src = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true);
+  assert(!src.parseDiagnostics.length, "Cannot compare invalid test source");
+  const tests = [];
+  visit(src, node => {
+    if (!ts.isCallExpression(node)) return;
+    if (methodOf(node) === "skip") return false;
+    const only = methodOf(node) === "only";
+    const fn = only ? node.expression.expression : node.expression;
+    if (!ts.isIdentifier(fn) || !["test", "it", "describe", "suite"].includes(fn.text)) return;
+    const [title, options] = node.arguments;
+    if (!options || !ts.isStringLiteralLike(title)) return;
+    const enabled = key => ts.isObjectLiteralExpression(options) && options.properties.some(p =>
+      ts.isPropertyAssignment(p) && p.name.text === key && p.initializer.kind === ts.SyntaxKind.TrueKeyword);
+    if (enabled("skip")) return false;
+    const entry = {name:title.text, file, line:src.getLineAndCharacterOfPosition(node.getStart(src)).line + 1};
+    if (only || enabled("only")) tests.push({...entry, focused:true});
+    if (fn.text === "test" || fn.text === "it") tests.push(entry);
+  });
+  return tests;
 }
 
 function visit(node, fn) {
