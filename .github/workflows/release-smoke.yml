@@ -1,0 +1,16 @@
+name: Draft v1.10.0 release check
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, closed]
+permissions:
+  actions: read
+  contents: read
+  pull-requests: write
+  id-token: write
+jobs:
+  preview:
+    uses: 0sumTX/draft-preview/.github/workflows/preview.yml@v1.10.0
+    with:
+      working-directory: examples/hello
+      surfpool-test: node ../../.github/hello-surfpool.mjs
+      report-path: target/hello-checks.json
