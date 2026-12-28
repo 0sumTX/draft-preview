@@ -224,6 +224,8 @@ Draft deploys any valid sBPF v3+ `.so` binary and runs your project's own verifi
 
 If `verify-cmd` or `surfpool-test` exits nonzero, or the report indicates failure or a compute budget overrun, Draft **skips deployment** and fails the check. The PR comment includes any finding and reproduction command supplied in the report.
 
+If the command exits nonzero and a report for the exact candidate explicitly says `incomplete`, Draft can show the missing input in the PR. The job still fails with `status=failed`. The output `verify-status=incomplete` tells you to restore the missing evidence and rerun. A failed assertion or exceeded budget still takes precedence.
+
 Want offline verification only (for fork PRs, private code that must stay off devnet, or pre-deploy checks)? Set `mode: verify`. Draft runs `build-cmd`, `litesvm-check`, `verify-cmd`, and `report-path` with **zero devnet calls and zero secrets**, clearly reporting `Deployment: Skipped (offline verify mode)`.
 
 ### Can we reinstall the previous build?

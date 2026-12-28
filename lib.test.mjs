@@ -2578,7 +2578,6 @@ test("contradictory reports block once across comment, summary, outputs, exit an
     PATH: process.env.PATH,
     HOME: process.env.HOME,
     SO_PATH: "test.so",
-    VERIFY_CMD: "true",
     REPORT_PATH: "report.json",
     COMMENT: "true",
     GH_TOKEN: "mock-token",
@@ -2589,7 +2588,7 @@ test("contradictory reports block once across comment, summary, outputs, exit an
     GITHUB_STEP_SUMMARY: summaryFile,
   };
 
-  const execMode = async (mode, report) => {
+  const execMode = async (mode, report, verifyCmd = "true") => {
     comments.length = 0;
     requests.length = 0;
     writeFileSync(join(project, "report.json"), JSON.stringify(report));
@@ -2597,7 +2596,7 @@ test("contradictory reports block once across comment, summary, outputs, exit an
     writeFileSync(summaryFile, "");
     let exit = 0;
     try {
-      await run(mode, { ...baseEnv, GITHUB_RUN_ID: String(runId++) });
+      await run(mode, { ...baseEnv, VERIFY_CMD: verifyCmd, GITHUB_RUN_ID: String(runId++) });
     } catch (err) {
       exit = err.code ?? 1;
     }
@@ -2609,6 +2608,31 @@ test("contradictory reports block once across comment, summary, outputs, exit an
       requests: [...requests],
     };
   };
+
+  const missing = {
+    ...good, status: "incomplete", checks: { skipped: 1, total: 1 },
+    behavior: { status: "incomplete" },
+    summary: "Required input fixture.json is missing.",
+    findings: [{ severity: "warn", title: "Restore fixture.json and rerun" }],
+  };
+  for (const mode of ["verify", "deploy"]) {
+    const res = await execMode(mode, missing, "exit 3");
+    assert.equal(res.exit, 1);
+    assert.deepEqual(res.requests, []);
+    assert.match(res.out, /^status=failed$/m);
+    assert.match(res.out, /^verify-status=incomplete$/m);
+    for (const text of [res.body, res.summary]) {
+      assert.match(text, /Verification incomplete/);
+      assert.match(text, /Restore fixture\.json and rerun/);
+      assert.doesNotMatch(text, /passing report|contradict|Verification passed/i);
+    }
+  }
+
+  const stale = await execMode("verify", { ...missing, binary_sha256: "0".repeat(64) }, "exit 3");
+  assert.equal(stale.exit, 1);
+  assert.match(stale.out, /^verify-status=failed$/m);
+  assert.match(stale.body, /different binary/);
+  assert.doesNotMatch(stale.body, /fixture\.json|passing report/i);
 
   // Severity error rendered as P0 Blocking MUST fail & block deploy
   for (const mode of ["verify", "deploy"]) {

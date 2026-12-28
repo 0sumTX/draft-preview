@@ -338,8 +338,10 @@ export function reconcileVerification({
 
   if (verifyCmdRan) {
     if (!verifyCmdOk) {
-      signals.push("failed");
-      if (drEval && drEval.effectiveStatus !== "failed") {
+      // A missing input can explain a nonzero exit. Only a matching report can classify it.
+      const incomplete = drEval?.effectiveStatus === "incomplete" && draftReport.reported_status === "incomplete";
+      if (!incomplete || drEval.binaryMatch !== "matched") signals.push("failed");
+      if (drEval && drEval.effectiveStatus !== "failed" && !incomplete) {
         contradiction = `The test command exited non-zero despite report status "${drEval.effectiveStatus}"`;
       }
     } else if (surfpool && (!surfpool.calls || surfpool.calls === surfpool.failed)) {
