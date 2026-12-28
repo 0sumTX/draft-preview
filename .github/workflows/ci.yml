@@ -17,3 +17,21 @@ jobs:
         with:
           node-version: 24
       - run: node --check lib.mjs && node --check index.mjs && node --check litesvm.mjs && node --check cli.mjs && node --check report.mjs && node --test *.test.mjs
+      - name: Check event layouts through the composite Action
+        id: events
+        uses: ./
+        with:
+          mode: verify
+          comment: "false"
+          build-cmd: |
+            echo '#[event] pub struct Fill { pub amount: u64 }' > events.rs
+            echo '{"events":[{"name":"Fill","fields":[{"name":"amount","type":"u64"}]}]}' > reader.json
+          event-source: events.rs
+          reader-idl: reader.json
+      - name: Confirm the event check ran without a deployment
+        env:
+          STATUS: ${{ steps.events.outputs.status }}
+          LAYOUT: ${{ steps.events.outputs.event-layout }}
+        run: |
+          test "$STATUS" = verified
+          jq -e '.status == "matched" and .compared == 1 and .total == 1' <<< "$LAYOUT"

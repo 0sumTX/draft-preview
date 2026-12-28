@@ -14,6 +14,14 @@ inputs:
     description: "Optional Anchor or Codama IDL JSON to publish with the preview. Public by default. Relative to working-directory and inside the workspace."
     required: false
     default: ""
+  event-source:
+    description: "For verify or deploy, compare this plain Anchor events.rs or generated program IDL against reader-idl. A mismatch or incomplete comparison stops the job."
+    required: false
+    default: ""
+  reader-idl:
+    description: "Anchor IDL JSON used by the consumer. Required with event-source. Both paths are relative to working-directory and inside the workspace."
+    required: false
+    default: ""
   examples:
     description: "Optional newline-separated prefilled simulation examples (`Label | arg=val` or `Label | ix=name&arg=val`), up to 5. Requires idl-path."
     required: false
@@ -148,6 +156,9 @@ outputs:
   litesvm-status:
     description: "clean, observations, confirmed_issues, or empty when litesvm-check is off."
     value: ${{ steps.deploy.outputs.litesvm-status || steps.verify.outputs.litesvm-status }}
+  event-layout:
+    description: "JSON with matched, mismatch or incomplete status, counts and the first difference when available. Empty if the event check did not run."
+    value: ${{ steps.deploy.outputs.event-layout || steps.verify.outputs.event-layout }}
   verify-status:
     description: "passed, changed, failed, incomplete, observations, skipped, or untested."
     value: ${{ steps.deploy.outputs.verify-status || steps.verify.outputs.verify-status || steps.prepare.outputs.verify-status }}
@@ -190,6 +201,7 @@ runs:
       shell: bash
       env:
         INPUT_MODE: ${{ inputs.mode }}
+        EVENT_CHECK: ${{ inputs.event-source != '' || inputs.reader-idl != '' }}
         AUTO_BUILD: ${{ inputs.so-path == '' && inputs.build-cmd == '' }}
         INSTALL_SBF: ${{ inputs.install-sbf }}
         EVENT_ACTION: ${{ github.event.action }}
@@ -198,6 +210,10 @@ runs:
         mode="$INPUT_MODE"
         if [[ "$mode" == "auto" ]]; then
           if [[ "$EVENT_ACTION" == "closed" ]]; then mode="close"; else mode="deploy"; fi
+        fi
+        if [[ "$mode" == "check" && "$EVENT_CHECK" == "true" ]]; then
+          echo "::error::Use mode verify or deploy for the event layout check."
+          exit 1
         fi
         if [[ "$mode" != "deploy" && "$mode" != "verify" && "$mode" != "close" && "$mode" != "extend" && "$mode" != "check" ]]; then
           echo "::error::Unsupported mode '$mode'. Use auto, deploy, verify, extend, close, or check."
@@ -399,6 +415,8 @@ runs:
         LITESVM_BASE_RECEIPT: ${{ inputs.litesvm-base }}
         SO_PATH: ${{ inputs.so-path }}
         IDL_PATH: ${{ inputs.idl-path }}
+        EVENT_SOURCE: ${{ inputs.event-source }}
+        READER_IDL: ${{ inputs.reader-idl }}
         MAX_BYTES: ${{ inputs.max-bytes }}
         PAD_TO_MAX_BYTES: ${{ inputs.pad-to-max-bytes }}
         EXPECTED_SHA256: ${{ inputs.expected-sha256 }}
@@ -431,6 +449,8 @@ runs:
         LITESVM_BASE_RECEIPT: ${{ inputs.litesvm-base }}
         SO_PATH: ${{ inputs.so-path }}
         IDL_PATH: ${{ inputs.idl-path }}
+        EVENT_SOURCE: ${{ inputs.event-source }}
+        READER_IDL: ${{ inputs.reader-idl }}
         MAX_BYTES: ${{ inputs.max-bytes }}
         PAD_TO_MAX_BYTES: ${{ inputs.pad-to-max-bytes }}
         EXPECTED_SHA256: ${{ inputs.expected-sha256 }}

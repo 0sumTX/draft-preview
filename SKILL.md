@@ -36,6 +36,8 @@ Check `expires-at`, `free-extensions-remaining` and `next-extension-at`. A deplo
 
 ### Opt-in capabilities
 
+- **[Anchor event layouts](GUIDE.md#compare-anchor-event-layouts).** Run `npx github:0sumTX/draft-preview events <events.rs|fresh-program.json> <reader.json>` in the application workspace or set `event-source` and `reader-idl` on a direct Action revision with this check. The tagged v1.10.1 lacks these inputs. Use the exact IDL the consumer loads. Report the first difference or incomplete comparison. A match covers the declared layouts only. Runtime decoding requires a separate test.
+
 - **Anchor programs:** substitute `DRAFT_PROGRAM_ID` into `declare_id!` and `[programs.devnet]` in `Anchor.toml`, then build the crate with `cargo build-sbf` ([Anchor example](https://github.com/0sumTX/draft-preview/blob/main/GUIDE.md#anchor-programs)).
 - **Interactive simulation & prefilled examples:** set `idl-path` (Anchor or Codama JSON <= 512 KiB inside the workspace, public by default) and optional `examples` (up to 5 lines of `Label | arg=val` or `Label | ix=name&arg=val`). Examples are validated against top-level IDL instructions and shown as clickable links at the top of the PR comment.
 - **Custom build & verification harnesses (Crust, Mollusk, Python, Lean, Anchor tests):** set `verify-cmd` (receives `DRAFT_PROGRAM_ID`, `DRAFT_SO_PATH`, `DRAFT_SO_SHA256`, `DRAFT_SO_BYTES`, `DRAFT_REPORT_PATH` with all GitHub/lease secrets stripped) and optional `report-path` (`0tx.draft.report.v1` JSON <= 256 KiB). Failing commands, `status: "failed"`, or `compute.status: "over_budget"` skip deployment, update the PR comment with the finding and repro command, and fail the check.

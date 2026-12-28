@@ -35,6 +35,7 @@ Upload within one hour to keep the ID.
 GitHub Action previews start with seven days and support two seven-day renewals.
 
 Commands:
+  events <program> <reader> Compare Anchor events in a plain .rs file or generated IDL against a reader IDL
   init                      Add .github/workflows/draft-preview.yml to this repository
   deploy <program.so>       Reserve (or reuse) a devnet lease, deploy/upgrade .so, verify on-chain, print links
     --build "<cmd>"         Run build command after reserving DRAFT_PROGRAM_ID
@@ -109,6 +110,19 @@ async function main() {
     const script = fileURLToPath(new URL("./litesvm.mjs", import.meta.url));
     const child = spawnSync(process.execPath, [script, ...rawArgs.slice(1)], { stdio: "inherit" });
     process.exitCode = child.status ?? 1;
+    return;
+  }
+
+  if (rawArgs[0] === "events") {
+    if (rawArgs.length !== 3) {
+      console.error("Usage: events <events.rs|program.json> <reader.json>");
+      process.exitCode = 2;
+      return;
+    }
+    const { checkEvents, describeEvents } = await import("./event-source.mjs");
+    const result = checkEvents(process.cwd(), rawArgs[1], rawArgs[2]);
+    console.log(`Draft · ${result.status} · ${describeEvents(result)}`);
+    process.exitCode = result.status === "matched" ? 0 : result.status === "mismatch" ? 1 : 2;
     return;
   }
 

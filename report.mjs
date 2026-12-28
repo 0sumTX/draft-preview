@@ -323,6 +323,7 @@ export function reconcileVerification({
   verifyCmdRan = false,
   verifyCmdOk = true,
   surfpool = null,
+  eventLayout = null,
   failedStage = null,
 } = {}) {
   const drEval = draftReport ? evaluateDraftReport(draftReport, binarySha256) : null;
@@ -352,6 +353,9 @@ export function reconcileVerification({
     }
   }
 
+  if (eventLayout) {
+    signals.push(eventLayout.status === "matched" ? "passed" : eventLayout.status === "mismatch" ? "failed" : "incomplete");
+  }
   if (drEval) signals.push(drEval.effectiveStatus);
 
   if (testReceipt?.summary) {
@@ -395,6 +399,7 @@ export function reconcileVerification({
   // Preserve litesvm-check: warn non-blocking behavior while keeping verifyStatus honest ("failed").
   const blocking =
     (verifyCmdRan && !verifyCmdOk) ||
+    Boolean(eventLayout && eventLayout.status !== "matched") ||
     Boolean(drEval?.blocking) ||
     (litesvmStrict && litesvmFailed);
   return { drEval, verifyStatus, verifyActionStatus, blocking, contradiction };

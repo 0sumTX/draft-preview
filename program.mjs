@@ -1,7 +1,18 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, readdirSync, realpathSync, statSync, writeFileSync } from "node:fs";
-import { join, sep } from "node:path";
+import { join, resolve, sep } from "node:path";
+
+export function readWorkspaceFile(workDir, input, { maxBytes, label }) {
+  const target = resolve(workDir, input);
+  assert(existsSync(target), `${label} file not found at ${input}`);
+  const file = realpathSync(target);
+  const workspace = realpathSync(process.env.GITHUB_WORKSPACE?.trim() || workDir);
+  assert(file.startsWith(workspace + sep), `${label} must resolve inside the workspace`);
+  const stat = statSync(file);
+  assert(stat.isFile() && stat.size <= maxBytes, `${label} must be a file up to ${Math.round(maxBytes / 1024)} KiB`);
+  return { raw: readFileSync(file, "utf8"), stat };
+}
 
 function findProgram(root, env) {
   const programs = join(root, "programs");

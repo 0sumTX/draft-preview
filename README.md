@@ -10,7 +10,7 @@ Draft deploys your program to devnet and posts a link in the pull request. Revie
 
 **45 checks passed. A successful Solana write could still show up as `ABORTED`.**
 
-[Replay the one-byte mismatch Chainlink fixed →](examples/chainlink/) · [Add your own check](examples/chainlink/README.md#check-your-own-pr)
+[Replay the one-byte mismatch Chainlink fixed →](examples/chainlink/) · [Check your own reader IDL](GUIDE.md#compare-anchor-event-layouts)
 
 <a name="quick-start-copy-into-githubworkflowsdraft-previewyml"></a>
 

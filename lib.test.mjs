@@ -3217,3 +3217,61 @@ test("Surfpool uses the repo's local port, rejects mismatches and stops before t
   assert.match(unavailable.stdout, /history unavailable/i);
   assert.equal(parseEvidenceLocator(unavailable.stdout).verify, "incomplete");
 });
+
+test("a first-run event mismatch blocks upload after passing tests and clears on repair", async t => {
+  const { run, project, outputs, requests, comments } = await deployFixture(t);
+  const inputs = { EVENT_SOURCE: "events.rs", READER_IDL: "consumer.json", VERIFY_CMD: "true",
+    COMMENT: "true", GH_TOKEN: "local", GITHUB_REPOSITORY: "demo/test", PR_NUMBER: "9" };
+  const file = join(project, "events.rs");
+  writeFileSync(file, "#[event] pub struct Traded { pub amount: u64 }");
+  const fields = [{ name: "amount", type: "u64" }, { name: "settled", type: "bool" }];
+  writeFileSync(join(project, "consumer.json"), JSON.stringify({ events: [{ name: "Traded", fields }] }));
+  await assert.rejects(run("deploy", inputs), /Traded.settled/);
+  assert.equal(requests.length, 0);
+  assert.match(readFileSync(outputs, "utf8"), /^verify-status=failed$/m);
+  assert.match(comments[0].body, /Traded.settled/);
+  assert.match(comments[0].body, /16 bytes.*17 bytes/);
+  assert.match(comments[0].body, /verify-cmd.*passed/);
+  writeFileSync(file, "#[event] pub struct Traded { pub amount: u64, pub settled: bool }");
+  await run("deploy", inputs);
+  assert.equal(comments.length, 1);
+  assert.match(comments[0].body, /1 of 1 .*event.*match/i);
+  assert.doesNotMatch(comments[0].body, /Traded.settled/);
+  assert.match(readFileSync(outputs, "utf8"), /verify-status=passed/);
+});
+
+test("missing event evidence blocks offline verification with an incomplete verdict", async t => {
+  const { run, requests, outputs } = await deployFixture(t);
+  await assert.rejects(run("verify", { SO_PATH: "", EVENT_SOURCE: "missing.rs", READER_IDL: "test.json" }), /event-source/);
+  assert.match(readFileSync(outputs, "utf8"), /^verify-status=incomplete$/m);
+  assert.match(readFileSync(outputs, "utf8"), /^status=failed$/m);
+  assert.equal(requests.length, 0);
+});
+
+test("offline event comparison consumes a fresh build, preserves command failures and stays separate from preview comments", async t => {
+  const { run, project, outputs, requests, reservations, comments } = await deployFixture(t);
+  const pr = { COMMENT: "true", GH_TOKEN: "local", GITHUB_REPOSITORY: "demo/test", PR_NUMBER: "9" };
+  await run("deploy", pr);
+  const preview = comments[0].body;
+  const uploads = requests.length;
+  const events = [{ name: "Filled", fields: [{ name: "volume", type: "u32" }] }];
+  writeFileSync(join(project, "reader.json"), JSON.stringify({ events }));
+  const inputs = {
+    ...pr, SO_PATH: "", EVENT_SOURCE: "fresh.json", READER_IDL: "reader.json",
+    BUILD_CMD: `echo '${JSON.stringify({ events })}' > fresh.json`,
+  };
+  writeFileSync(outputs, "");
+  const { stdout } = await run("verify", inputs);
+  assert.match(stdout, /Draft · Anchor event layouts match/);
+  const out = readFileSync(outputs, "utf8");
+  assert.match(out, /^status=verified$/m);
+  assert.deepEqual(JSON.parse(out.match(/^event-layout=(.*)$/m)[1]), { status: "matched", compared: 1, total: 1 });
+  writeFileSync(outputs, "");
+  await assert.rejects(run("verify", { ...inputs, VERIFY_CMD: "exit 5" }), /verify-cmd exited with status 5/);
+  assert.match(readFileSync(outputs, "utf8"), /^verify-status=failed$/m);
+  assert.equal(comments.length, 2);
+  assert.equal(comments[0].body, preview);
+  assert.match(comments[1].body, /Verification failed/);
+  assert.equal(requests.length, uploads);
+  assert.equal(reservations.length, 0);
+});

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { createCipheriv, createDecipheriv, createHash, randomBytes, scryptSync } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
+import { describeEvents } from "./event-source.mjs";
 import { cleanCode, cleanText, escapeMd, isLiteSvmBlocking, reconcileVerification } from "./report.mjs";
 import { compareCoverage, MAX_OUTCOMES, parseCoverage } from "./coverage.mjs";
 import { diagnose, readBaseline, readDiagnosis } from "./compute.mjs";
@@ -718,6 +719,9 @@ function collectFindings(report, { kind, dr, drEval, lite, onchain, contradictio
   if (kind === "failed" && report.failedStage === "binary") {
     add("P0", binaryStageHeading(report.failureReason), report.failureReason ? escapeMd(cleanText(report.failureReason, 200)) : "Candidate .so binary could not be verified.");
   }
+  if (report.eventLayout?.status === "mismatch") {
+    add("P0", "Check the reader before merging", "Compare the program with the IDL your consumer loads. Coordinate any required reader update.");
+  }
   if (kind === "failed" && report.failedStage === "idl") {
     add("P0", "Invalid IDL file", report.failureReason ? escapeMd(cleanText(report.failureReason, 200)) : "Check `idl-path` JSON formatting.");
   }
@@ -842,6 +846,8 @@ function buildAgentGuidance(report, { kind, dr, drEval, verifyState, resolvedCas
       task = "Diagnose the build failure. Suggest the smallest fix.";
     } else if (["deploy", "onchain_verify", "idl"].includes(report.failedStage)) {
       task = "Check the devnet lease, interface and binary digest. Do not redeploy.";
+    } else if (report.failedStage === "events") {
+      task = "Check which IDL the consumer loads. Compare its event fields with the candidate and propose a rollout order.";
     } else if (dr?.compute?.status === "over_budget") {
       task = "Reproduce the compute overrun. Propose a fix within the current budget.";
     } else if (dr?.behavior?.first_difference) {
@@ -937,6 +943,7 @@ export function formatComment(report) {
   // Single conservative verification reconciliation shared with Action outputs and exit codes.
   const reconciled = reconcileVerification({
     surfpool: trace,
+    eventLayout: report.eventLayout,
     draftReport: dr,
     binarySha256: report.binarySha256 ?? null,
     testReceipt: lite,
@@ -1132,7 +1139,11 @@ export function formatComment(report) {
   if (kind === "failed") {
     if (report.failedStage === "build") title = "## Draft · Build failed · preview skipped";
     else if (report.failedStage === "binary") title = `## Draft · ${binaryStageHeading(report.failureReason)} · preview skipped`;
-    else if (report.failedStage === "idl") title = "## Draft · Invalid IDL · preview skipped";
+    else if (report.failedStage === "events") {
+      title = report.eventLayout.status === "mismatch"
+        ? `## Draft · Event layout mismatch · \`${cleanCode(report.eventLayout.path, 180)}\``
+        : "## Draft · Event comparison incomplete";
+    } else if (report.failedStage === "idl") title = "## Draft · Invalid IDL · preview skipped";
     else if (report.failedStage === "prepare") title = "## Draft · Preview setup failed · preview skipped";
     else if (report.failedStage === "litesvm") title = "## Draft · Test check blocked deploy · preview skipped";
     else if (report.failedStage === "deploy") title = "## Draft · Devnet deployment failed";
@@ -1187,6 +1198,8 @@ export function formatComment(report) {
       : "## Draft · Preview live · prior finding unresolved";
   } else if (canTrustReportText && dr?.headline) {
     title = `## Draft · ${escapeMd(dr.headline)}`;
+  } else if (report.eventLayout?.status === "matched" && !dr && !lite && !hasVerifyCmd && verifyState === "passed") {
+    title = kind === "verify" ? "## Draft · Anchor event layouts match" : "## Draft · Preview live · Anchor event layouts match";
   } else if (kind === "verify" && trace?.calls && !dr && verifyState === "passed") {
     title = "## Draft · Test command passed · program invoked";
   } else if (kind === "verify") {
@@ -1206,7 +1219,9 @@ export function formatComment(report) {
   // Verdict lead (impact + continuity + scope/freshness)
   const leadParts = [];
   if (kind === "failed") {
-    if (persistsCase) {
+    if (report.failedStage === "events") {
+      leadParts.push(escapeMd(describeEvents(report.eventLayout, report.eventLayout.status !== "mismatch")));
+    } else if (persistsCase) {
       const since = persistsCommit ? ` (from \`${persistsCommit.slice(0, 7)}\`)` : "";
       leadParts.push(`Previously reported finding \`${cleanCode(persistsCase, 80)}\`${since} remains.`);
     } else if (contradiction) {
@@ -1319,6 +1334,12 @@ export function formatComment(report) {
 
   // Evidence summary: Ran · Changed · Verified · Unchecked (plus Replay when applicable)
   const ranBits = [];
+  if (report.eventLayout) {
+    const { status, compared, total } = report.eventLayout;
+    ranBits.push(status === "matched" || report.failedStage !== "events"
+      ? escapeMd(describeEvents(report.eventLayout))
+      : total ? `Compared ${compared} of ${total} reader event layouts` : "Event comparison unavailable");
+  }
   if (lite) ranBits.push(formatLiteSvmLine(lite));
   if (contradiction) {
     ranBits.push(`${commandLabel} failed (contradicts report \`${dr.reported_status}\`)`);
@@ -1404,6 +1425,7 @@ export function formatComment(report) {
   if (!verifiedBits.length) verifiedBits.push("Offline check only (no devnet upload)");
 
   const uncheckedBits = [];
+  if (report.eventLayout) uncheckedBits.push("Runtime event emission and reader decoding");
   if (report.removedTests === null) uncheckedBits.push("Test source comparison unavailable");
   if (comparisonIncomplete) {
     const reason = report.historyUnavailable ? "PR history unavailable" : labelsMissing ? "instruction labels missing"

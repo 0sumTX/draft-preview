@@ -108,6 +108,34 @@ The default workflow handles a single standard Anchor program. For a custom buil
           #   Try initialize | ix=initialize&fee_bps=30
 ```
 
+## Compare Anchor event layouts
+
+Check whether a candidate program and a consumer still agree on the events the consumer declares. Choose the reader IDL from the version the application actually uses. A newer IDL in the program repo can hide a downstream mismatch. [See the six Chainlink comparisons.](examples/chainlink/)
+
+From the application workspace, run the CLI with Node.js 20+. The comparison runs locally. The first invocation of `npx` downloads Draft.
+
+```sh
+npx github:0sumTX/draft-preview events programs/market/src/events.rs client/idl/market.json
+```
+
+For GitHub Actions, add this step after checkout. Adjust both paths relative to `working-directory`. Use the direct Action at a commit containing the event check. The reusable preview workflow does not accept these inputs. For a stable workflow, replace `main` with a reviewed full commit SHA.
+
+```yaml
+- uses: 0sumTX/draft-preview@main
+  with:
+    mode: verify
+    comment: "false"
+    event-source: programs/market/src/events.rs
+    reader-idl: client/idl/market.json
+```
+
+The job summary shows the first difference, the number of reader events compared and fixed sizes when known. For a sticky PR comment, enable `comment` and grant `pull-requests: write` in a trusted job. This check keeps the files local. The summary and comment may include event and field names, types and sizes.
+
+- **Candidate.** Use one complete file of plain `#[event]` structs with built-in types, arrays, `Vec` and `Option`. For split definitions, macros, custom discriminators or referenced structs, generate a fresh Anchor IDL from the candidate and use that JSON as `event-source`. Two stale IDLs can agree.
+- **Scope.** Draft compares reader events by name, discriminator bytes and ordered Borsh fields, including nested structs. Extra program events are allowed. Fixed byte counts include the discriminator. A match covers the supplied declarations only. It cannot confirm which binary or IDL is deployed, whether a program emits an event, or how the application decodes it.
+- **Results.** CLI exits 0 for a match, 1 for a mismatch and 2 for incomplete evidence. The Action fails on mismatch or incomplete evidence, even with a passing test command. Missing files, the same file on both sides, different explicit program addresses, ambiguous identifiers, unsupported types such as enums, or an empty reader yield incomplete evidence. A confirmed mismatch takes priority when another event is unsupported.
+- **Deployment.** `mode: verify` skips the lease and upload. In deploy mode the check runs after build and tests, before binary upload. A lease can already be reserved. Only `idl-path` publishes an IDL.
+
 ## When a test disappears
 
 Draft flags these changes in the PR comment, job summary and a GitHub warning.
@@ -381,6 +409,8 @@ mode: ${{ github.event.action == 'labeled' && 'extend' || 'auto' }}
 | Input | Required | Default | Description |
 | --- | --- | --- | --- |
 | `so-path` | Custom builds | automatic | Path to compiled sBPF v3+ `.so` binary (relative to `working-directory` or absolute). |
+| `event-source` | No | `""` | Candidate Anchor events Rust file or freshly generated IDL, up to 512 KiB inside the workspace. Requires `reader-idl`. |
+| `reader-idl` | No | `""` | Consumer Anchor IDL JSON, up to 512 KiB inside the workspace. Requires `event-source`. |
 | `idl-path` | No | `""` | Anchor or Codama IDL JSON to publish after deployment (up to 512 KiB, public by default). |
 | `examples` | No | `""` | Up to 5 newline-separated `Label \| query` prefilled simulation examples (requires `idl-path`). |
 | `build-cmd` | No | `""` | Shell command to build after reserving `DRAFT_PROGRAM_ID`. |
@@ -405,6 +435,8 @@ mode: ${{ github.event.action == 'labeled' && 'extend' || 'auto' }}
 | `api-url` | No | `https://0tx.io` | Override 0tx API base URL. |
 
 ## Outputs
+
+The direct Action returns `event-layout` as JSON with `status` (`matched`, `mismatch`, `incomplete`), `compared`, `total` and, where available, the first difference (`path`, `reason`, `program`, `reader`, `programBytes`, `readerBytes`). The output is empty when the check did not run. Other checks also contribute to `verify-status`.
 
 `lease-id`, `program-id`, `preview-url`, `explorer-url`, `receipt-url`, `deploy-tx-url`, `deploy-kind`, `binary-sha256`, `upload-verification`, `onchain-verified`, `litesvm-status`, `verify-status`, `coverage-warning`, `surfpool-invocations`, `surfpool-max-cu`, `surfpool-diagnosis`, `surfpool-contention`, `expires-at`, `free-extensions-remaining`, `next-extension-at`, `status`, `recovered-sol`.
 

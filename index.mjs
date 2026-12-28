@@ -2,10 +2,11 @@ import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import { createHash } from "node:crypto";
+import { checkEvents, describeEvents } from "./event-source.mjs";
 import { removedTests } from "./coverage.mjs";
-import { appendFileSync, existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, relative, resolve, sep } from "node:path";
+import { join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   checkBinaryHash,
@@ -25,7 +26,7 @@ import {
   validateLease,
   verifyProgram,
 } from "./lib.mjs";
-import { automaticCap, buildProgram } from "./program.mjs";
+import { automaticCap, buildProgram, readWorkspaceFile } from "./program.mjs";
 import { withSurfpool } from "./surfpool.mjs";
 import { MAX_REPORT_BYTES, parseDraftReport, parseExamples, reconcileVerification } from "./report.mjs";
 
@@ -131,14 +132,7 @@ function readExistingLease(leaseFile, encFile, leaseKey) {
 }
 
 function readWorkspaceJson(workDir, input, { maxBytes, label }) {
-  const target = resolve(workDir, input);
-  assert(existsSync(target), `${label} file not found at ${input}`);
-  const file = realpathSync(target);
-  const workspace = realpathSync(envStr("GITHUB_WORKSPACE") || workDir);
-  assert(file.startsWith(workspace + sep), `${label} must resolve inside the workspace`);
-  const stat = statSync(file);
-  assert(stat.isFile() && stat.size <= maxBytes, `${label} must be a file up to ${Math.round(maxBytes / 1024)} KiB`);
-  const raw = readFileSync(file, "utf8");
+  const { raw } = readWorkspaceFile(workDir, input, { maxBytes, label });
   try {
     return JSON.parse(raw);
   } catch {
@@ -273,12 +267,13 @@ async function main() {
   const verifyCmd = surfpoolTest || envStr("VERIFY_CMD");
   const checkName = surfpoolTest ? "surfpool-test" : "verify-cmd";
   const reportPath = envStr("REPORT_PATH");
+  const checkEventLayout = envRaw("EVENT_SOURCE") || envRaw("READER_IDL");
   const examplesRaw = envRaw("EXAMPLES");
   const check = envStr("LITESVM_CHECK", "off");
   let input = envStr("SO_PATH");
   const automatic = !input && !buildCmd && (command === "prepare" || command === "deploy");
   const ctx = runContext();
-  if (surfpoolTest) {
+  if (surfpoolTest || (command === "verify" && checkEventLayout)) {
     // Prepare and close belong to the deploy review, including on build failures.
     const workspace = resolve(envStr("GITHUB_WORKSPACE") || ".");
     const scope = [envStr("GITHUB_WORKFLOW_REF").split("@")[0], envStr("GITHUB_JOB"),
@@ -295,6 +290,7 @@ async function main() {
   async function publishFailure(details) {
     commentPublished = true;
     const { verifyStatus } = reconcileVerification({
+      eventLayout: ctx.eventLayout,
       draftReport: details.draftReport ?? null,
       binarySha256: details.binarySha256 ?? null,
       testReceipt: details.testReceipt ?? null,
@@ -691,7 +687,12 @@ async function main() {
       }
     }
 
+    if (checkEventLayout) {
+      ctx.eventLayout = checkEvents(workDir, envStr("EVENT_SOURCE"), envStr("READER_IDL"));
+      setOutputs({ "event-layout": JSON.stringify(ctx.eventLayout) });
+    }
     const reconciled = reconcileVerification({
+      eventLayout: ctx.eventLayout,
       draftReport,
       surfpool: ctx.surfpool,
       binarySha256,
@@ -703,7 +704,8 @@ async function main() {
     const { drEval, verifyStatus, blocking } = reconciled;
     if ((verifyCmdRan && !verifyCmdOk) || blocking) {
       const hasErrorFinding = Boolean(draftReport?.findings?.some((f) => f.severity === "error"));
-      const reason = drEval?.overBudget
+      const eventBlocked = ctx.eventLayout && ctx.eventLayout.status !== "matched" && !drEval?.blocking && verifyCmdOk;
+      const reason = eventBlocked ? describeEvents(ctx.eventLayout) : drEval?.overBudget
         ? "Compute budget exceeded in verification report. Upload stopped."
         : draftReport?.previous_finding?.status === "still_failing"
           ? `Previous finding ${draftReport.previous_finding.case || "report"} is still failing. Upload stopped.`
@@ -713,7 +715,7 @@ async function main() {
               ? `${checkName} exited with status ${verifyExit}. Upload stopped.`
               : `Verification report status is ${drEval?.effectiveStatus ?? verifyStatus}. Upload stopped.`;
       await publishFailure({
-        failedStage: !drEval?.blocking && !(verifyCmdRan && !verifyCmdOk) && testReceipt ? "litesvm" : "verify",
+        failedStage: eventBlocked ? "events" : !drEval?.blocking && verifyCmdOk && testReceipt ? "litesvm" : "verify",
         failureReason: reason,
         binaryBytes: binary?.length,
         binarySha256,

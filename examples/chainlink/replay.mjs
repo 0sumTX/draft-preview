@@ -1,7 +1,7 @@
 // Run from either the standalone Action checkout or the 0tx monorepo.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -9,14 +9,14 @@ import { fileURLToPath } from "node:url";
 const draft = fileURLToPath(new URL("../../index.mjs", import.meta.url));
 const repair = "96bae4dab06bf0a405c69ac69f3c74ddb4702a13";
 const cases = [
-  // Program revision, expected widths in bytes, then optional downstream revision and contracts pin.
-  ["Before #1505", "856d933c8b11dd635bded5889c504973cb80e6f3", 105, 105],
-  ["#1505 head", "429ae9b6e0a273d45dacdbd34f5ca99ad77b00e7", 104, 105],
-  ["Before #1720", "b7fdf709945b7f3ba111d40edadb2fdf527f2b07", 104, 105],
-  ["#1720 head", repair, 104, 104],
-  ["Before #976", repair, 104, 105,
+  // Program revision, expected outcome, then optional downstream revision and contracts pin.
+  ["Before #1505", "856d933c8b11dd635bded5889c504973cb80e6f3", "matched"],
+  ["#1505 head", "429ae9b6e0a273d45dacdbd34f5ca99ad77b00e7", "mismatch"],
+  ["Before #1720", "b7fdf709945b7f3ba111d40edadb2fdf527f2b07", "mismatch"],
+  ["#1720 head", repair, "matched"],
+  ["Before #976", repair, "mismatch",
     "ee12b107bfe3c9ac2414fedd6d21b2d77ff3c72d", "90043607d9119fc134a719f692f4536115d405a0"],
-  ["#976 head", repair, 104, 104,
+  ["#976 head", repair, "matched",
     "4771956e04022b7c0e84d3317145c6d7cf437eea", "e10a401a98b1e352602a2652ab243d735af4c24d"],
 ];
 
@@ -39,10 +39,9 @@ async function source(repo, sha, file) {
 
 const work = mkdtempSync(join(tmpdir(), "draft-chainlink-"));
 try {
-  copyFileSync(new URL("./event.mjs", import.meta.url), join(work, "event.mjs"));
-  console.log("ReportProcessed    Program  Reader  Draft    Contracts revision");
+  console.log("Revision        Compared   Draft    Reader pin    First difference");
   let finding;
-  for (const [label, program, programBytes, readerBytes, consumer, contracts = program] of cases) {
+  for (const [label, program, expected, consumer, contracts = program] of cases) {
     const [rust, idl, manifest] = await Promise.all([
       source("chainlink-solana", program, "contracts/programs/keystone-forwarder/src/events.rs"),
       source("chainlink-solana", contracts, "contracts/idl/keystone_forwarder.json"),
@@ -59,22 +58,28 @@ try {
     const run = spawnSync(process.execPath, [draft, "verify"], {
       cwd: work, encoding: "utf8",
       env: { PATH: process.env.PATH, COMMENT: "false", GITHUB_OUTPUT: output,
-        VERIFY_CMD: "node event.mjs", REPORT_PATH: label + ".json" },
+        EVENT_SOURCE: "events.rs", READER_IDL: "keystone_forwarder.json" },
     });
     if (run.error) throw run.error;
     const details = label + "\n" + run.stdout + run.stderr;
-    const measured = run.stdout.match(/^ReportProcessed (\d+) bytes in program layout, (\d+) expected$/m);
-    assert.deepEqual(measured?.slice(1).map(Number), [programBytes, readerBytes], details);
-    const [, bytes, expected] = measured;
-    const match = bytes === expected;
+    const outputs = readFileSync(output, "utf8");
+    const layout = JSON.parse(outputs.match(/^event-layout=(.+)$/m)?.[1] ?? "null");
+    const verdict = outputs.match(/^verify-status=(\w+)$/m)?.[1];
+    const match = expected === "matched";
+    assert.equal(layout?.status, expected, details);
+    assert.equal(layout.compared, 6, details);
+    assert.equal(layout.total, 6, details);
     assert.equal(run.status, match ? 0 : 1, details);
-    const verdict = readFileSync(output, "utf8").match(/^verify-status=(\w+)$/m)?.[1];
     assert.equal(verdict, match ? "passed" : "failed", details);
-    console.log(`${label.padEnd(19)}${bytes}      ${expected}     ${verdict}   ${contracts.slice(0, 12)}`);
+    let difference = "–";
     if (!match) {
-      assert(run.stdout.includes("ReportProcessed.result"), details);
+      assert.equal(layout.path, "ReportProcessed.result", details);
+      assert.equal(layout.programBytes, 104, details);
+      assert.equal(layout.readerBytes, 105, details);
+      difference = `${layout.path} (${layout.programBytes} vs ${layout.readerBytes} bytes)`;
       finding = run.stdout.match(/^## Draft .+$/m)[0];
     }
+    console.log(`${label.padEnd(16)}${layout.compared}/${layout.total}        ${verdict}   ${contracts.slice(0, 12)}  ${difference}`);
   }
   console.log("\n" + finding);
   console.log("All six results reproduced, including three expected failures.");
