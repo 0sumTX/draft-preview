@@ -118,10 +118,10 @@ From the application workspace, run the CLI with Node.js 20+. The comparison run
 npx github:0sumTX/draft-preview events programs/market/src/events.rs client/idl/market.json
 ```
 
-For GitHub Actions, add this step after checkout. Adjust both paths relative to `working-directory`. Use the direct Action at a commit containing the event check. The reusable preview workflow does not accept these inputs. For a stable workflow, replace `main` with a reviewed full commit SHA.
+For GitHub Actions, add this step after checkout. Adjust both paths relative to `working-directory`. Use the direct Action from v1.11.0 onward. The reusable preview workflow does not accept these inputs.
 
 ```yaml
-- uses: 0sumTX/draft-preview@main
+- uses: 0sumTX/draft-preview@v1.11.0
   with:
     mode: verify
     comment: "false"
