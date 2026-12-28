@@ -8,6 +8,10 @@ Draft deploys your program to devnet and posts a link in the pull request. Revie
 
 [See the preview comment on rat-sdk →](https://github.com/fwmu/rat-sdk/pull/1#issuecomment-8028001628)
 
+**45 checks passed. A successful Solana write could still show up as `ABORTED`.**
+
+[Replay the one-byte mismatch Chainlink fixed →](examples/chainlink/) · [Add your own check](examples/chainlink/README.md#check-your-own-pr)
+
 <a name="quick-start-copy-into-githubworkflowsdraft-previewyml"></a>
 
 ## Add Draft
