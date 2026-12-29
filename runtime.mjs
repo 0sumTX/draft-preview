@@ -63,7 +63,7 @@ export async function targetGate(cluster, read = rpc) {
 
 export function result({pair,base,target,version,from,to,before,after,extensions = []}) {
   const state = target?.state;
-  const runtime = {pair,base,target,before,after,extensions};
+  const runtime = {pair,base,target,before,after,extensions,version};
   const {status,missing,headline,body} = runtimeReview(runtime);
   const rollout = target ? target.cluster + " · removal " +
     ({on:"active",off:"inactive",unknown:"unknown"}[state]) +

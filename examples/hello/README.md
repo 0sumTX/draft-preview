@@ -1,19 +1,21 @@
-## Draft · The proposed upgrade works without ExtendProgram
+## Draft · With ExtendProgram disabled, only the proposed command installed the larger build
 
-With `ExtendProgram` disabled, the reference command left the original build in place. The proposed command installed the new build.
+The reference used `ExtendProgram` when allowed and left the original in place with `ExtendProgram` disabled. The proposed command installed the exact new bytes both times.
 
 | Upgrade command | `ExtendProgram` allowed | `ExtendProgram` disabled |
 | --- | --- | --- |
 | Reference | ✅ Installed | ❌ Failed · original remains |
 | Proposed | ✅ Installed | ✅ Installed |
 
-The reference used `ExtendProgram`. For this runtime, use `Upgrade` directly to grow the program.
+**Local Agave 4.5.2** · 15,960 → 315,944 bytes · Installation only. Run application tests separately.
 
-**Local rehearsal** · 15,960 → 315,944 bytes · [SIMD-0685](https://solana.com/upgrades/simpler-program-deploys) · Activation unchecked
+Automatic resizing ([SIMD-0433](https://github.com/solana-foundation/solana-improvement-documents/blob/main/proposals/0433-loader-v3-set-program-data-to-elf-length.md)) was enabled in every local run. [SIMD-0685](https://solana.com/upgrades/simpler-program-deploys) removes the separate `ExtendProgram` instruction.
 
-Draft checked installation only. Run application tests separately.
+**Target cluster** · Activation unchecked
 
-[See the measured run](https://github.com/0sumTX/draft-preview/actions/runs/52597775820/attempts/1) · [Compare the commands](upgrade.sh) · [Read the CI check](../../.github/workflows/ci.yml)
+**Next step** · Confirm automatic resizing on the target cluster. With resizing active, you can switch to direct `Upgrade` before removal.
+
+[Original measurements](https://github.com/0sumTX/draft-preview/actions/runs/52597775820/attempts/1) · [Compare the commands](upgrade.sh) · [Read the CI check](../../.github/workflows/ci.yml)
 
 ---
 

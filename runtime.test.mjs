@@ -172,7 +172,13 @@ test("the review shows which command still installs a larger build when ExtendPr
   const review = formatComment({kind:"verify",draftReport:parsed,binarySha256:meta.to,verifyCmdRan:true,verifyCmdOk:true});
   for (const text of [review,markdown]) {
     const top=text.split("<details>")[0];
-    assert.match(top,/proposed upgrade works without .*ExtendProgram/i);
+    assert.match(top,/With ExtendProgram disabled, only the proposed command installed the larger build/);
+    assert.match(top,/reference used `ExtendProgram`.*original/i);
+    assert.match(top,/automatic resizing.*SIMD-0433/i);
+    assert.match(top,/SIMD-0685.*removes.*ExtendProgram/i);
+    assert.match(top,/Confirm automatic resizing.*target cluster.*direct `Upgrade`.*before removal/i);
+    assert.match(top,/installation only.*application tests/i);
+    assert.match(top,/Local Agave 4\.5\.2/);
     assert.match(top,/15,000.*30,000/);
     assert.match(top,/Reference.*Installed.*Failed.*original/);
     assert.match(top,/Proposed.*Installed.*Installed/);
@@ -180,8 +186,20 @@ test("the review shows which command still installs a larger build when ExtendPr
     assert.doesNotMatch(top,/exit 0|Copy this prompt|Evidence|Deployment skipped|SHA-256/);
   }
   const mismatch=formatComment({kind:"verify",draftReport:parsed,binarySha256:meta.from,verifyCmdRan:true,verifyCmdOk:true});
-  assert.doesNotMatch(mismatch,/proposed upgrade works/i);
+  assert.doesNotMatch(mismatch,/only the proposed command/i);
   assert.match(mismatch,/mismatch/);
+});
+
+test("a confirmed resize feature permits direct Upgrade while removal is still inactive", () => {
+  const {markdown}=review([ok,ok],"off",[ok,failed]);
+  assert.match(markdown,/devnet.*automatic resizing active.*removal inactive at finalized slot 123/i);
+  assert.doesNotMatch(markdown,/Confirm automatic resizing|reference used/i);
+  const {markdown:unknown}=review([ok,ok],"unknown",[ok,failed]);
+  assert.doesNotMatch(unknown,/automatic resizing active|removal active/i);
+  const {report,markdown:both}=review([ok,ok],"on",[ok,ok]);
+  assert.doesNotMatch(both,/only the proposed|before removal/i);
+  delete report.runtime.version;
+  assert.ok(parseDraftReport(report).ok);
 });
 
 test("the first screen distinguishes a future risk from a failure under the observed rule", () => {
@@ -198,7 +216,7 @@ test("the first screen distinguishes a future risk from a failure under the obse
 
 test("malformed or contradictory runtime evidence cannot supply a passing review", () => {
   const {report}=review([ok,ok],"off");
-  for (const edit of [{pair:[ok,failed]},{target:{cluster:"[example](bad)",state:"on",slot:1}},{pair:[ok,{code:0,bytes:"<img>"}]}]) {
+  for (const edit of [{version:"4.5.2\n# Success"},{version:["4.5.2"]},{pair:[ok,failed]},{target:{cluster:"[example](bad)",state:"on",slot:1}},{pair:[ok,{code:0,bytes:"<img>"}]}]) {
     assert.equal(parseDraftReport({...report,runtime:{...report.runtime,...edit}}).ok,false);
   }
 });
