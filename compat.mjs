@@ -117,6 +117,9 @@ export function compat(args) {
       if (fd !== undefined) closeSync(fd);
     }
   }
+  if (results.deploy.length) {
+    results.deploy[0] += "\nIf ExtendProgram is disabled, this step can fail before the new build is installed.";
+  }
   for (const [version,locations] of pins) {
     const hint = version === "4.4.2" || version === "4.3.2" ? "Can auto-extend on growth. Check the release job." :
       version === "4.5.2" ? "The demo installed under both rules. Your deployment is untested." :

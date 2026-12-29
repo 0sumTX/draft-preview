@@ -25,7 +25,7 @@ test("a fresh checkout gets actionable file and line evidence without executing 
   const {status,stdout,stderr}=run();
   assert.equal(status,0,stderr);
   assert.match(stdout,/release\.yml:2.*4\.4\.2/);
-  assert.match(stdout,/release\.sh:3.*solana program extend/);
+  assert.match(stdout,/release\.sh:3.*solana program extend\nIf ExtendProgram is disabled, this step can fail before the new build is installed\./);
   assert.match(stdout,/reader\.ts:2.*[vV]1/);
   assert.match(stdout,/v2/);
   assert.match(stdout,/rehearse/i);
@@ -47,7 +47,7 @@ test("the control skips comments, ignored files, links, unrelated versions and r
   const {status,stdout}=run();
   assert.equal(status,0);
   assert.match(stdout,/No matching risk patterns/);
-  assert.doesNotMatch(stdout,/solana program extend|reader.ts:|compatible|passed|all clear/i);
+  assert.doesNotMatch(stdout,/solana program extend|If ExtendProgram is disabled|reader.ts:|compatible|passed|all clear/i);
 });
 
 test("local ELF headers are useful even when target is ignored and a bad build is never marked ready",t=>{
