@@ -136,6 +136,50 @@ The job summary shows the first difference, the number of reader events compared
 - **Results.** CLI exits 0 for a match, 1 for a mismatch and 2 for incomplete evidence. The Action fails on mismatch or incomplete evidence, even with a passing test command. Missing files, the same file on both sides, different explicit program addresses, ambiguous identifiers, unsupported types such as enums, or an empty reader yield incomplete evidence. A confirmed mismatch takes priority when another event is unsupported.
 - **Deployment.** `mode: verify` skips the lease and upload. In deploy mode the check runs after build and tests, before binary upload. A lease can already be reserved. Only `idl-path` publishes an IDL.
 
+## Rehearse a Solana rule change
+
+[See the pinned Ubuntu job](.github/workflows/ci.yml) for a complete run with two builds of the bundled Hello program. The default preview workflow skips this check.
+
+**Opt-in release candidate.** Will the team's deployment command still install a larger build when Solana disables `ExtendProgram`? Draft runs the same upgrade with [SIMD-0685](https://solana.com/upgrades/simpler-program-deploys) off and on. Add a reference command to compare two deployment tools. Both use the same pair of program binaries. You supply the commands and their provenance. Draft does not check out another revision.
+
+Use Node 20+, Bash, `solana-keygen` and `solana-test-validator` from Agave 4.5.2 on an isolated runner. This example also uses the matching `solana` CLI. Run from a checkout containing this Action and your two builds.
+
+```bash
+upgrade='solana -u "$DRAFT_RPC_URL" -k "$ANCHOR_WALLET" program deploy "$DRAFT_SO_PATH" --program-id "$DRAFT_PROGRAM_ID" --use-rpc'
+node cli.mjs runtime old.so larger.so --test "$upgrade" --cluster devnet
+```
+
+Replace `--test "$upgrade"` with `--test 'bash ci/upgrade.sh'` to exercise your actual tooling. Optionally add `--base 'bash ci/previous-upgrade.sh'`. Rerun the command on a schedule to recheck a fixed release as activation changes. No schedule runs by default.
+
+- **Inputs.** Supply two workspace files within the Loader v3 size limit. The second must be larger. Set `DRAFT_PROGRAM_ID` for programs with a fixed address. Otherwise the pilot uses Draft's local test address.
+- **Each run.** A fresh local ledger starts with the old binary at that address and SIMD-0433 active. Draft checks the gates and starting bytes through RPC. The command has two minutes to upgrade and confirm. A pass requires exit zero and an exact match with the candidate bytes in ProgramData. Draft looks for a successful top-level `ExtendProgram` in the last four transactions for that address. Silence about that instruction proves nothing.
+- **Command environment.** Bash receives the local URL in `DRAFT_RPC_URL`, `SOLANA_RPC_URL` and `ANCHOR_PROVIDER_URL`, a temporary local authority file in `ANCHOR_WALLET`, the program address in `DRAFT_PROGRAM_ID` and a copy of the candidate in `DRAFT_SO_PATH`. Use these inputs explicitly. Only `PATH` is inherited. Each run has a temporary home and shares the project working directory. Draft suppresses command output because some tools print signer recovery material. Use trusted commands and disposable runners. This is not a sandbox.
+- **After a failure.** Each cell shows the command exit and the bytes observed on that ledger. `exit 1, original installed` means the original build was still present. `exit 1, candidate installed` means the new bytes landed and the command still failed. Check the remaining steps before retrying. `other bytes` matches neither build. `bytes unknown` means the read could not establish the contents. Interrupted commands stay incomplete.
+- **Activation.** Omit `--cluster` for local evidence only. With `devnet` or `mainnet-beta`, Draft reads the public RPC genesis hash and two feature accounts at finalized commitment. No binaries, program addresses or transactions go to that endpoint. Approval and rollout dates never establish activation. Other local defaults may differ from the target cluster.
+
+| Candidate result | Draft report | CLI exit |
+| --- | --- | --- |
+| Exact install under both rules | Passed | 0 |
+| Command failed only under the other rule, or one rule failed and no cluster was requested | Changed · advisory | 0 |
+| Requested cluster observation unavailable | Incomplete · activation unknown | 0 |
+| Command failed under the observed rule or under both rules | Failed | 1 |
+| Missing command, exit zero without matching bytes or setup failure | Incomplete | 2 |
+
+If you require positive evidence in CI, check that the Action output `verify-status` is `passed`. An advisory or an unavailable cluster observation can return zero. A failure under both rules takes precedence over missing activation. A reference command failure alone never blocks the candidate. These observations cover the supplied upgrade commands. They do not verify app behavior, multisig execution or general cluster compatibility.
+
+**PR review.** Use a trusted same-repo job with this Action checked out locally and Agave already on `PATH`. The existing [report contract](#structured-report-contract-0txdraftreportv1) puts the result in the Draft review. Use a fresh report filename inside the workspace. Use `comment: false` for a job summary only. The standalone CLI also writes a GitHub step summary when no report path is set.
+
+```yaml
+- uses: ./
+  with:
+    mode: verify
+    so-path: larger.so
+    report-path: runtime-report.json
+    verify-cmd: >-
+      node "$GITHUB_ACTION_PATH/cli.mjs" runtime old.so "$DRAFT_SO_PATH"
+      --test 'bash ci/upgrade.sh' --cluster devnet
+```
+
 ## When a test disappears
 
 Draft flags these changes in the PR comment, job summary and a GitHub warning.

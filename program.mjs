@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, readdirSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { join, resolve, sep } from "node:path";
 
-export function readWorkspaceFile(workDir, input, { maxBytes, label }) {
+export function readWorkspaceFile(workDir, input, { maxBytes, label, encoding = "utf8" }) {
   const target = resolve(workDir, input);
   assert(existsSync(target), `${label} file not found at ${input}`);
   const file = realpathSync(target);
@@ -11,7 +11,7 @@ export function readWorkspaceFile(workDir, input, { maxBytes, label }) {
   assert(file.startsWith(workspace + sep), `${label} must resolve inside the workspace`);
   const stat = statSync(file);
   assert(stat.isFile() && stat.size <= maxBytes, `${label} must be a file up to ${Math.round(maxBytes / 1024)} KiB`);
-  return { raw: readFileSync(file, "utf8"), stat };
+  return { raw: readFileSync(file, encoding), stat };
 }
 
 function findProgram(root, env) {

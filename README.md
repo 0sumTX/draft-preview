@@ -32,6 +32,8 @@ Commit the workflow, then open a pull request from a branch in the same repo. Pu
 
 ## Add your own checks
 
+**Will your upgrade command still install a larger build when Solana disables `ExtendProgram`?** [Rehearse SIMD-0685](GUIDE.md#rehearse-a-solana-rule-change) on two local validators. Compare the installed bytes and command exits. Check finalized cluster activation separately. This opt-in command is available on the release branch.
+
 **All tests passed. Did a test disappear?** Draft [flags missing test names](GUIDE.md#when-a-test-disappears) on the first PR push. On later pushes it can also flag a successful withdrawal that dropped out of the Surfpool run, even if the rejection test still passes.
 
 Already test on Surfpool? Set [`surfpool-test`](GUIDE.md#run-existing-tests-on-surfpool) to your local test command. Draft runs it against the PR build before uploading to devnet. The review counts successful and rejected calls and shows peak compute units for each group. If Draft sees only rejections or no calls to the PR program, verification stays incomplete even when the tests pass.

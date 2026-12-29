@@ -35,6 +35,10 @@ Upload within one hour to keep the ID.
 GitHub Action previews start with seven days and support two seven-day renewals.
 
 Commands:
+  runtime <old.so> <new.so> Rehearse a larger upgrade locally with SIMD-0685 off and on
+    --test "<cmd>"          Required local upgrade command
+    --base "<cmd>"          Optional reference command for the same two builds
+    --cluster <cluster>     Read finalized gate status from devnet or mainnet-beta (default offline)
   events <program> <reader> Compare Anchor events in a plain .rs file or generated IDL against a reader IDL
   init                      Add .github/workflows/draft-preview.yml to this repository
   deploy <program.so>       Reserve (or reuse) a devnet lease, deploy/upgrade .so, verify on-chain, print links
@@ -106,6 +110,16 @@ function printHint(hint) {
 
 async function main() {
   const rawArgs = process.argv.slice(2);
+  if (rawArgs[0] === "runtime") {
+    try {
+      const { runtime } = await import("./runtime.mjs");
+      process.exitCode = await runtime(rawArgs.slice(1));
+    } catch (err) {
+      console.error("Draft · Runtime check incomplete · " + err.message);
+      process.exitCode = 2;
+    }
+    return;
+  }
   if (rawArgs[0] === "litesvm") {
     const script = fileURLToPath(new URL("./litesvm.mjs", import.meta.url));
     const child = spawnSync(process.execPath, [script, ...rawArgs.slice(1)], { stdio: "inherit" });
