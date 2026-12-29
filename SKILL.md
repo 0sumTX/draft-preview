@@ -5,6 +5,8 @@ description: Deploy, verify, and review Solana programs on devnet with 0 SOL in 
 
 # Draft
 
+**Test branch.** Start from the checkout root with `npx --yes github:0sumTX/draft-preview#test/runtime-compat compat`. Report paths, skipped coverage and the next test. Source hints do not confirm a failure. Use `compat --demo` for a recorded example only. [Compare release commands](GUIDE.md#compare-release-commands) with a trusted `--base` per workflow. Only enable `--fail-on-regression` when local regressions should block regardless of activation.
+
 Deploy, verify on-chain, and review Solana sBPF v3+ programs on devnet with **0 SOL, no funded CI wallet, no RPC key, and no 0tx account**, backed by [0tx.io/draft](https://0tx.io/draft).
 
 ## GitHub Actions (one canonical Action: `0sumTX/draft-preview@v1`)

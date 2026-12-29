@@ -20,6 +20,10 @@ jobs:
         with:
           node-version: 24
       - run: node --check lib.mjs && node --check index.mjs && node --check litesvm.mjs && node --check cli.mjs && node --check report.mjs && node --test *.test.mjs
+      - name: Review local hints and the recorded demo before installing Agave
+        run: |
+          node cli.mjs compat
+          node cli.mjs compat --demo
       - name: Install Agave for two local upgrade rules
         working-directory: ${{ runner.temp }}
         run: |
@@ -60,10 +64,17 @@ jobs:
             all(.runtime.workflows[1:][].pair[]; .code == 0 and .bytes == "candidate installed")' runtime.json
           DRAFT_REPORT_PATH=reference.json node ../../cli.mjs runtime target/small/draft_hello.so target/big/draft_hello.so \
             --base 'bash upgrade.sh extend' --test 'bash upgrade.sh'
-          jq -e '.status == "passed" and .runtime.extensions == ["Reference"] and
+          jq -e '.status == "passed" and .runtime.comparisons[0].disabled == "fixed" and .runtime.extensions == ["Reference"] and
             .runtime.base[0].code == 0 and .runtime.base[0].bytes == "candidate installed" and
             .runtime.base[1].code != 0 and .runtime.base[1].bytes == "original installed" and
             all(.runtime.pair[]; .code == 0 and .bytes == "candidate installed")' reference.json
+          code=0
+          DRAFT_REPORT_PATH=regression.json node ../../cli.mjs runtime target/small/draft_hello.so target/big/draft_hello.so \
+            --base 'bash upgrade.sh' --test 'bash upgrade.sh previous' --fail-on-regression || code=$?
+          test "$code" = 1
+          jq -e '.status == "failed" and .runtime.failOnRegression and
+            .runtime.comparisons == [{"workflow":null,"allowed":"unchanged","disabled":"regression"}] and
+            .runtime.pair[1].bytes == "original installed"' regression.json
           upgrade='bash upgrade.sh'
           code=0
           DRAFT_REPORT_PATH=failure.json node ../../cli.mjs runtime target/small/draft_hello.so target/big/draft_hello.so \

@@ -4,6 +4,43 @@
 
 [Custom workflow](#custom-workflow) · [Anchor](#anchor-programs) · [Custom checks](#custom-toolchains-and-verifiers-crust-mollusk-python-lean) · [Preview limits](#how-long-previews-last) · [Inputs](#inputs) · [Outputs](#outputs)
 
+## Check a checkout
+
+**Test branch.** From the project root run `npx --yes github:0sumTX/draft-preview#test/runtime-compat compat` with Node 20+ and Git. For a quick example anywhere, append `--demo`. The example uses [recorded Ubuntu results](https://github.com/0sumTX/draft-preview/actions/runs/52610443317) and recomputes comparisons without inspecting the checkout. The released v1.12.0 CLI has neither of these new options.
+
+After installation the check reads local files. It never builds, executes project scripts, uploads files, connects to a cluster or changes the checkout. An initial `npx` download requires network access. A zero exit means the review ran. Misuse or a failed Git listing exits 2.
+
+| Observation | What to check next |
+| --- | --- |
+| Literal `solana program extend` or a 4.4.2 pin in shell, YAML, Makefile or Anchor.toml | Confirm the release job uses it. Check [automatic resizing and removal](https://solana.com/upgrades/simpler-program-deploys) separately and rehearse the actual command with a larger build. |
+| Literal `maxSupportedTransactionVersion` of 0 or 1 in JavaScript or TypeScript | Check whether this code can receive [v2 transactions](https://solana.com/upgrades/post-quantum-transaction-signing). Replay a v2 block or transaction with the real reader. Raising the limit alone cannot prove decoding. |
+| Solana ELF header in `target/deploy/*.so` | Check the reported sBPF version against the release build. Draft accepts v3+ for uploads. A header cannot establish that a program loads or works. |
+
+Source hints are line-based. Templates, strings, comments, wrappers, unused files and computed values can mislead them. No matches give no assurance. The review reads Git-tracked and non-ignored untracked files below the current directory, plus local build headers even if ignored by Git. It skips links, oversized or unreadable files and reports partial coverage. Limits include 3,000 source files, 512 KiB per source, 24 MiB combined source and eight displayed results per section. Inspect narrower directories if necessary.
+
+## Compare release commands
+
+**Test branch.** On an isolated runner with Agave 4.5.2 and two builds, use the [local validator inputs](#rehearse-a-solana-rule-change) in both trusted scripts.
+
+```sh
+npx --yes github:0sumTX/draft-preview#test/runtime-compat runtime old.so larger.so \
+  --base 'bash ci/previous-upgrade.sh' --test 'bash ci/upgrade.sh' --fail-on-regression
+```
+
+Draft compares supplied commands against identical builds for each local rule. It does not infer which Git revision introduced a change. Omit the flag to retain the default advisory behavior. With no reference the review makes no regression claim.
+
+| Reference → proposed under one rule | Result |
+| --- | --- |
+| Installed successfully → failed command | New regression |
+| Both commands failed | Existing failure. The cause may differ. Losing the installed candidate and leaving the original is a regression even if both exited nonzero. |
+| Failed command → installed successfully | Fixed for this command and rule |
+| Both installed successfully | Unchanged |
+| Missing command, interruption or unverified success | Inconclusive |
+
+Inspect exits and bytes separately. A failing command can still install the build. JSON reports expose `runtime.comparisons` with `workflow` (null for an unnamed command), `allowed` and `disabled`. Values are `regression`, `existing`, `fixed`, `unchanged` or `inconclusive`.
+
+`--fail-on-regression` requires a reference for every workflow. Any new local regression sets the report to failed and exits 1, even when the rule is inactive or activation is unchecked. This is an opt-in CI policy. Existing failures under an observed active rule or both local rules still fail. Incomplete command evidence still exits 2 unless a failure blocks. For the Action use `0sumTX/draft-preview@test/runtime-compat` and add the flag and references to the runtime command in `verify-cmd`.
+
 ## Install the workflow
 
 Run `npx github:0sumTX/draft-preview init` in your repo with Node.js 20 or later. Commit `.github/workflows/draft-preview.yml` and open a pull request from a branch in the same repo.

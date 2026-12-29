@@ -143,3 +143,71 @@ test("client evidence is optional, bounded and cannot inject raw logs into a rev
   const {pr}=render([{...tutorial,pair:[ok,failed]}]);
   assert.doesNotMatch(pr,/client reported|preflight rejected/i);
 });
+
+test("one failing rule distinguishes a new regression from a pre-existing failure and a fix", () => {
+  for (const [base,pair,change,label,status] of [
+    [[ok,ok],[ok,failed],"regression",/New regression/,"changed"],
+    [[ok,failed],[ok,failed],"existing",/Existing failure/,"changed"],
+    [[ok,failed],[ok,ok],"fixed",/Fixed/,"passed"],
+  ]) {
+    const {pr,markdown,report,exit} = render([{name:"Deploy",base,pair}]);
+    assert.equal(exit,0);
+    assert.equal(report.status,status);
+    assert.match(report.headline,label);
+    assert.deepEqual(report.runtime.comparisons,[{workflow:"Deploy",allowed:"unchanged",disabled:change}]);
+    for (const text of [pr,markdown]) {
+      assert.match(text.split("\n").find(line=>line.startsWith("## Draft")),label);
+      assert.match(text,/Deploy.*ExtendProgram.*disabled/);
+    }
+  }
+});
+
+test("regression policy requires a reference for every path and only adds new local failures", () => {
+  const parse = args => runner.parseRuntimeArgs(["a","b",...args,"--fail-on-regression"]);
+  assert.throws(()=>parse(["--test","upgrade"]),/--base/);
+  assert.throws(()=>parse(["--workflow","One","--test","a","--base","b","--workflow","Two","--test","c"]),/--base/);
+  assert.throws(()=>parse(["--base","a","--test","b","--fail-on-regression"]));
+  assert.equal(parse(["--base","a","--test","b"]).failOnRegression,true);
+  const strict = {failOnRegression:true};
+  const risk = {...tutorial,base:[ok,ok]};
+  const known = {...tutorial,base:[ok,failed]};
+  assert.equal(render([known],strict).exit,0);
+  assert.equal(render([known],{...strict,target:{...devnet,state:"on"}}).exit,1);
+  assert.equal(render([risk],{target:devnet}).exit,0);
+  const result = render([known,risk].map((w,i)=>({...w,name:i?"Dashboard":"Release"})),{...strict,target:devnet});
+  assert.equal(result.exit,1);
+  assert.match(result.report.headline,/New regression.*Dashboard/);
+  assert.match(result.pr,/regression.*policy/i);
+  assert.doesNotMatch(result.pr,/failed under the observed/);
+  assert.equal(render([{...risk,base:[ok,{code:127,bytes:"original installed"}]}],strict).exit,2);
+  const spoof=structuredClone(result.report);
+  spoof.runtime.comparisons[1].disabled="fixed";
+  assert.equal(parseDraftReport(spoof).ok,false);
+});
+
+test("a fix cannot cancel a regression or manufacture a baseline", () => {
+  const {report,pr,exit}=render([{name:"Switch",base:[failed,ok],pair:[ok,failed]}],{failOnRegression:true});
+  assert.equal(exit,1);
+  assert.match(pr,/Fixed.*allowed/);
+  assert.match(pr,/New regression.*disabled/);
+  assert.equal(report.runtime.comparisons[0].allowed,"fixed");
+  assert.equal(report.runtime.comparisons[0].disabled,"regression");
+  assert.doesNotMatch(render([tutorial]).pr,/New regression|Existing failure|Fixed/);
+  const incomplete=render([{...tutorial,base:[ok,{code:0,bytes:"original installed"}]}]);
+  assert.equal(incomplete.report.runtime.comparisons[0].disabled,"inconclusive");
+  assert.doesNotMatch(incomplete.pr,/New regression|Existing failure|Fixed/);
+});
+
+test("a command that fails after installation stays distinct from losing an installation", () => {
+  const late={code:1,bytes:"candidate installed"};
+  const lost = render([{...tutorial,base:[ok,late]}],{failOnRegression:true});
+  assert.equal(lost.exit,1);
+  assert.match(lost.pr,/New regression.*disabled/);
+  const post = runner.result({...meta,pair:[ok,late],base:[ok,ok],failOnRegression:true});
+  assert.equal(post.exit,1);
+  assert.match(post.markdown,/New regression/);
+  assert.match(post.markdown,/landed despite a command failure/);
+  const parsed=parseDraftReport(post.report);
+  assert.ok(parsed.ok);
+  assert.match(formatComment({kind:"failed",failedStage:"verify",draftReport:parsed.report,binarySha256:meta.to,verifyCmdRan:true,verifyCmdOk:false}),/New regression/);
+});

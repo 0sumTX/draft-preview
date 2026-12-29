@@ -1,3 +1,5 @@
+import { isDeepStrictEqual } from "node:util";
+
 // Rebuild the review from bounded observations. Report text and shell commands never supply Markdown.
 export function validNames(workflows) {
   return Array.isArray(workflows) && workflows.length >= 1 && workflows.length <= 8 &&
@@ -30,11 +32,23 @@ function verdict({code,bytes}) {
   return bytes === "candidate installed" ? "installed" : "unverified";
 }
 
+// Compare the same local rule across commands. A nonzero exit can follow a successful install.
+export const comparisonLabels = {regression:"New regression",existing:"Existing failure",fixed:"Fixed",inconclusive:"Comparison incomplete",unchanged:"Unchanged"};
+
+export function compareCommands(reference, proposed) {
+  const from = verdict(reference), to = verdict(proposed);
+  if (from === "unverified" || to === "unverified") return "inconclusive";
+  if (from === "installed") return to === "installed" ? "unchanged" : "regression";
+  if (to === "installed") return "fixed";
+  if (reference.bytes === "candidate installed" && proposed.bytes === "original installed") return "regression";
+  return "existing";
+}
+
 function sol(lamports) {
   return String(lamports).padStart(10,"0").replace(/(\d{9})$/, ".$1").replace(/\.?0+$/, "") + " SOL";
 }
 
-function cell(run, limited) {
+export function installCell(run, limited) {
   const result = verdict(run);
   const state = run.bytes === "candidate installed" ? "new build installed" :
     run.bytes === "original installed" ? "original remains" : run.bytes;
@@ -87,9 +101,10 @@ function assess({pair,base,extensions=[]}, target, unmatched, limited, version) 
 }
 
 export function runtimeReview(raw) {
-  const {target,before,after,version,balanceLamports,workflows} = raw;
+  const {target,before,after,version,balanceLamports,workflows,failOnRegression = false} = raw;
   const named = workflows !== undefined;
   const limited = balanceLamports !== undefined;
+  if (!named && raw.name !== undefined) return null;
   if (named && (!validNames(workflows) || raw.pair !== undefined || raw.base !== undefined || raw.extensions !== undefined)) return null;
   if ((limited && (!Number.isSafeInteger(balanceLamports) || balanceLamports < 1)) ||
       (version !== undefined && (typeof version !== "string" || !/^\d{1,5}\.\d{1,5}\.\d{1,5}$/.test(version))) ||
@@ -105,34 +120,52 @@ export function runtimeReview(raw) {
   const groups = named ? workflows : [raw];
   const reviews = groups.map(w => assess(w,target,unmatched,limited,version));
   if (reviews.includes(null)) return null;
-  const status = ["failed","incomplete","changed","passed"].find(s => reviews.some(r => r.status === s));
+  if (typeof failOnRegression !== "boolean" || (failOnRegression && groups.some(g => !g.base))) return null;
+  const comparisons = groups.filter(g => g.base).map(({name,base,pair}) => ({
+    workflow:named ? name : null, allowed:compareCommands(base[0],pair[0]), disabled:compareCommands(base[1],pair[1]),
+  }));
+  if (raw.comparisons !== undefined && !isDeepStrictEqual(raw.comparisons,comparisons)) return null;
+  const changes = comparisons.flatMap(c => ["allowed","disabled"].filter(rule => c[rule] !== "unchanged")
+    .map(rule => ({kind:c[rule], text:comparisonLabels[c[rule]] + (c.workflow ? " · " + c.workflow : "") + " · ExtendProgram " + rule})));
+  const regression = changes.find(c => c.kind === "regression");
+  const blocked = failOnRegression && !!regression;
+  const observed = ["failed","incomplete","changed","passed"].find(s => reviews.some(r => r.status === s));
+  const status = blocked ? "failed" : observed;
   const missing = reviews.some(r => r.missing);
-  const primary = reviews.find(r => r.status === status);
-  const affected = groups.filter((_,i) => reviews[i].status === status);
+  const primary = reviews.find(r => r.status === observed);
+  const affected = groups.filter((_,i) => reviews[i].status === observed);
   const subject = !named ? "Command" : affected.length === 1 ?
     affected[0].name + (affected[0].base ? " · Proposed upgrade" : "") :
     affected.length + (affected.some(w => w.base) ? " proposed workflows" : " workflows");
-  const headline = {
+  let headline = {
     passed: named ? "✅ " + subject + " installed the larger build under both rules" : "✅ Proposed upgrade installed as expected with ExtendProgram disabled",
     changed: "Advisory · " + subject + " failed " + (affected.length === 1 ?
       "with ExtendProgram " + (primary.disabled ? "disabled" : "allowed") : "under one local rule each"),
     failed: affected.length > 1 ? subject + " failed local upgrade checks" : primary.bothFailed ?
       (named ? subject : "Upgrade command") + " failed under both rules" : subject + " failed under the observed " + target?.cluster + " rule",
     incomplete: "Upgrade comparison incomplete" + (named ? " · " + subject : ""),
-  }[status];
+  }[observed];
+  if (blocked) headline = regression.text + " · blocked by local regression policy";
+  else if (regression && observed === "changed") headline = "Advisory · " + regression.text;
+  else if (regression) headline = "New regression · " + headline;
+  else if (observed === "passed" && changes.some(c => c.kind === "fixed")) headline = "Fixed · " + headline;
+  else if (observed !== "incomplete" && affected.every(g => comparisons.some(c =>
+    c.workflow === (g.name ?? null) && (c.disabled === "existing" || c.allowed === "existing")))) {
+    headline = "Existing failure · " + headline;
+  }
   const label = {on:"active",off:"inactive",unknown:"unknown"};
   const rollout = !target ? "Activation unchecked" : state === "unknown" && resize === "unknown" ? target.cluster + " activation unknown" :
     target.cluster + " · SIMD-0433 automatic resizing " + label[resize] + " · SIMD-0685 removal " +
     label[state] + " at finalized slot " + target.slot;
   const table = ["| " + (named ? "Workflow" : "Upgrade command") + " | `ExtendProgram` allowed | `ExtendProgram` disabled |",
     "| --- | --- | --- |"];
-  const notes = [];
+  const notes = changes.map(c => "**" + c.text + "**");
   if (groups.length > 1 && [0,1].every(i => groups.some(w => verdict(w.pair[i]) === "failed"))) {
     notes.push("Neither local rule passed every workflow.");
   }
   const rows = [];
   function add(name, runs, detailName=name) {
-    table.push("| " + name + " | " + runs.map(run => cell(run,limited)).join(" | ") + " |");
+    table.push("| " + name + " | " + runs.map(run => installCell(run,limited)).join(" | ") + " |");
     rows.push([detailName,...runs.map(({code,bytes}) => (code === null ? "interrupted" : "exit " + code) + ", " + bytes)]);
     const reasons = runs.map(run => clientNote(run.diagnostic));
     for (const message of new Set(reasons.filter(Boolean))) {
@@ -164,5 +197,5 @@ export function runtimeReview(raw) {
   } else body.push("",scope + (status === "passed" ? " " + tests : ""));
   const details = ["| " + (named ? "Workflow" : "Upgrade command") + " | Removal off | Removal on |",
     "| --- | --- | --- |", ...rows.map(row => "| " + row.join(" | ") + " |")].join("\n");
-  return {status,missing,headline,body:body.join("\n"),details,rows};
+  return {status,missing,headline,body:body.join("\n"),details,rows,comparisons};
 }

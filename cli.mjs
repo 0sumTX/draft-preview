@@ -35,10 +35,12 @@ Upload within one hour to keep the ID.
 GitHub Action previews start with seven days and support two seven-day renewals.
 
 Commands:
+  compat [--demo]           Review this checkout locally or replay recorded CLI results anywhere
   runtime <old.so> <new.so> Rehearse a larger upgrade locally with SIMD-0685 off and on
     --workflow "<name>"     Start a named set of commands. Repeat for up to eight workflows
     --test "<cmd>"          Required local upgrade command for this workflow
     --base "<cmd>"          Optional reference for this workflow and the same two builds
+    --fail-on-regression    Block a new local failure relative to --base for every workflow
     --balance-sol <amount>  Set the temporary payer's starting SOL on every local ledger
     --cluster <cluster>     Check finalized activation on devnet or mainnet-beta (read-only, default offline)
   events <program> <reader> Compare Anchor events in a plain .rs file or generated IDL against a reader IDL
@@ -112,6 +114,16 @@ function printHint(hint) {
 
 async function main() {
   const rawArgs = process.argv.slice(2);
+  if (rawArgs[0] === "compat") {
+    try {
+      const { compat } = await import("./compat.mjs");
+      console.log(compat(rawArgs.slice(1)));
+    } catch (err) {
+      console.error("Draft · Compatibility review incomplete · " + err.message);
+      process.exitCode = 2;
+    }
+    return;
+  }
   if (rawArgs[0] === "runtime") {
     try {
       const { runtime } = await import("./runtime.mjs");

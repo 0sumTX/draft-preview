@@ -1,5 +1,23 @@
 # Draft
 
+## Try Draft in a minute
+
+From a Solana Git checkout with Node 20+ run
+
+```sh
+npx --yes github:0sumTX/draft-preview#test/runtime-compat compat
+```
+
+Get file and line hints for upgrade scripts, CLI 4.4.2 pins and RPC version limits, plus sBPF versions for local builds. After download, the check stays local. It needs no wallet, build or validator. [See coverage and limits](GUIDE.md#check-a-checkout).
+
+**No project handy?** Compare the recorded outcomes from six local upgrades anywhere.
+
+```sh
+npx --yes github:0sumTX/draft-preview#test/runtime-compat compat --demo
+```
+
+This test branch also [compares a proposed release command with a reference](GUIDE.md#compare-release-commands). A regression in one workflow stays visible even when another is fixed.
+
 **Live previews for Solana pull requests**
 
 Draft deploys your program to devnet and posts a link in the pull request. Reviewers can try it without a local build.

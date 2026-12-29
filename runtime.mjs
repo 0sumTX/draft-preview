@@ -64,10 +64,12 @@ export async function targetGate(cluster, read = rpc) {
   }
 }
 
-export function result({pair,base,workflows,target,version,from,to,before,after,extensions = [],balanceLamports}) {
+export function result({pair,base,workflows,target,version,from,to,before,after,extensions = [],balanceLamports,failOnRegression}) {
   const state = target?.state;
   const runtime = {target,before,after,version,balanceLamports,...(workflows ? {workflows} : {pair,base,extensions})};
-  const {status,missing,headline,body,details,rows} = runtimeReview(runtime);
+  if (failOnRegression) runtime.failOnRegression = true;
+  const {status,missing,headline,body,details,rows,comparisons} = runtimeReview(runtime);
+  if (comparisons.length) runtime.comparisons = comparisons;
   const rollout = target ? target.cluster + " · removal " +
     ({on:"active",off:"inactive",unknown:"unknown"}[state]) +
     (target.resize ? " · resizing " + target.resize : "") +
@@ -198,7 +200,7 @@ async function runOnce({home, old, next, program, wallet, authority, env, balanc
 
 export function parseRuntimeArgs(args) {
   const {tokens,positionals} = parseArgs({args,allowPositionals:true,tokens:true,
-    options:{workflow:{type:"string"},test:{type:"string"},base:{type:"string"},cluster:{type:"string"},"balance-sol":{type:"string"}}});
+    options:{workflow:{type:"string"},test:{type:"string"},base:{type:"string"},cluster:{type:"string"},"balance-sol":{type:"string"},"fail-on-regression":{type:"boolean"}}});
   const workflows = [];
   const options = {};
   let current;
@@ -215,19 +217,21 @@ export function parseRuntimeArgs(args) {
       workflows.push(current);
     }
     const dest = command ? current : options;
-    assert(!Object.hasOwn(dest,name) && value.trim(), "Supply --" + name + " once" + (command ? " per workflow." : "."));
-    dest[name] = value;
+    assert(!Object.hasOwn(dest,name) && (value === undefined || value.trim()), "Supply --" + name + " once" + (command ? " per workflow." : "."));
+    dest[name] = value ?? true;
   }
   assert(positionals.length === 2 && workflows.length && workflows.every(w => w.test),
-    'Usage: runtime <old.so> <larger.so> [--workflow <name>] --test "<command>" [--base "<command>"] [--balance-sol <amount>] [--cluster devnet|mainnet-beta]');
+    'Usage: runtime <old.so> <larger.so> [--workflow <name>] --test "<command>" [--base "<command>"] [--fail-on-regression] [--balance-sol <amount>] [--cluster devnet|mainnet-beta]');
   assert((workflows.length === 1 && workflows[0].name === undefined) || validNames(workflows),
     "Use up to eight unique workflow names. Start with a letter or digit and use up to 48 letters, digits, single spaces, hyphens, underscores or dots between digits.");
   const amount = options["balance-sol"];
-  return {positionals,workflows,cluster:options.cluster,balanceLamports:amount === undefined ? undefined : parseBalance(amount)};
+  const failOnRegression = options["fail-on-regression"];
+  assert(!failOnRegression || workflows.every(w => w.base), "--fail-on-regression requires --base for every workflow.");
+  return {positionals,workflows,cluster:options.cluster,failOnRegression,balanceLamports:amount === undefined ? undefined : parseBalance(amount)};
 }
 
 export async function runtime(args) {
-  const {positionals,workflows,cluster,balanceLamports} = parseRuntimeArgs(args);
+  const {positionals,workflows,cluster,balanceLamports,failOnRegression} = parseRuntimeArgs(args);
   const [old,next] = positionals.map(path => readWorkspaceFile(process.cwd(),path,
     {label:"program",maxBytes:10*1024*1024-45,encoding:null}).raw);
   assert(old.length && next.length > old.length,"Choose a larger second build to exercise program growth.");
@@ -268,7 +272,7 @@ export async function runtime(args) {
       measured.push({name,base:reference,pair,extensions});
     }
     const checks = measured[0].name === undefined ? measured[0] : {workflows:measured};
-    const {report,markdown,exit} = result({...checks,target,version,balanceLamports,
+    const {report,markdown,exit} = result({...checks,target,version,balanceLamports,failOnRegression,
       from:checkBinaryHash(old),to,before:old.length,after:next.length});
     console.log(markdown);
     if (DRAFT_REPORT_PATH) {
