@@ -57,7 +57,8 @@ test("a partial cluster read keeps both feature observations but cannot select a
         const label = {on:"active",off:"inactive",unknown:"unknown"};
         assert.ok(top.includes("automatic resizing " + label[resize]));
         assert.ok(top.includes("removal " + label[state] + " at finalized slot 123"));
-        assert.doesNotMatch(top,/switch to direct|try a direct|failed under the observed/i);
+        assert.equal(top.includes("automatic resizing disabled requires a separate setup"),resize === "off");
+        assert.doesNotMatch(top,/switch to direct|try a direct|failed under the observed|Before release|rehearse direct/i);
       }
     }
     assert.equal(result({...meta,target,pair:[failed,failed]}).exit,1);
@@ -152,11 +153,15 @@ test("the PR shows measured extension evidence and never infers it from an exit 
   const pair = [ok,failed];
   const target = {state:"off",cluster:"devnet",slot:456};
   for (const extended of [false,true]) {
-    const {report} = result({...meta,pair,target,extensions:extended ? ["Candidate"] : []});
+    const {report,markdown} = result({...meta,pair,target,extensions:extended ? ["Candidate"] : []});
     const body = formatComment({kind:"verify",draftReport:parseDraftReport(report).report,
       binarySha256:meta.to,verifyCmdRan:true,verifyCmdOk:true});
     assert.match(body,/SIMD-0685.*inactive at finalized slot 456/);
     assert.equal(body.includes("used `ExtendProgram`"),extended);
+    for (const text of [body,markdown]) {
+      assert.equal(text.includes("Try a direct `Upgrade` locally"),extended);
+      assert.doesNotMatch(text,/Before release/);
+    }
   }
 });
 
@@ -207,9 +212,13 @@ test("the CLI and PR explain why installing the larger build is the intended out
     assert.match(top,/disabled, the reference failed to replace the original build/);
     assert.match(top,/automatic resizing.*SIMD-0433.*every local run/i);
     assert.match(top,/direct `Upgrade`.*grow.*before.*SIMD-0685.*removes.*ExtendProgram/i);
-    assert.match(top,/Confirm automatic resizing.*target cluster.*If active, test direct `Upgrade`/);
+    assert.deepEqual(top.trim().split("**Before release**\n\n").at(-1).split("\n"),[
+      "1. Check SIMD-0433 activation on the target cluster with a read-only lookup.",
+      "2. If active, rehearse direct `Upgrade` locally without the separate extension.",
+      "3. Run application tests locally on the upgraded build.",
+    ]);
     assert.match(top,/Untested.*application behavior.*without automatic resizing/i);
-    assert.match(top,/Run application tests/i);
+    assert.equal(top.match(/Run application tests/g)?.length,1);
     assert.match(top,/Local Agave 4\.5\.2/);
     assert.match(top,/15,000.*30,000/);
     assert.match(top,/Reference.*Installed.*Failed.*original/);
@@ -223,6 +232,25 @@ test("the CLI and PR explain why installing the larger build is the intended out
   assert.match(mismatch,/mismatch/);
 });
 
+test("a read-only target observation leaves only local steps in the CLI and PR", () => {
+  for (const state of ["on","off"]) {
+    const target = {state,resize:"on",cluster:"mainnet-beta",slot:789};
+    const {report,markdown} = result({...meta,pair:[ok,ok],base:[ok,failed],extensions:["Reference"],target});
+    const pr = formatComment({kind:"verify",draftReport:parseDraftReport(report).report,
+      binarySha256:meta.to,verifyCmdRan:true,verifyCmdOk:true});
+    for (const text of [pr,markdown]) {
+      const top = text.split("<details>")[0];
+      assert.match(top,/Target cluster.*read-only.*mainnet-beta.*resizing active.*finalized slot 789/);
+      assert.deepEqual(top.trim().split("**Before release**\n\n").at(-1).split("\n"),[
+        "1. Rehearse direct `Upgrade` locally without the separate extension.",
+        "2. Run application tests locally on the upgraded build.",
+      ]);
+      assert.doesNotMatch(top,/Check SIMD-0433|If active/);
+      assert.equal(top.match(/Run application tests/g)?.length,1);
+    }
+  }
+});
+
 test("a confirmed resize feature permits direct Upgrade while removal is still inactive", () => {
   const {markdown}=review([ok,ok],"off",[ok,failed]);
   assert.match(markdown,/devnet.*automatic resizing active.*removal inactive at finalized slot 123/i);
@@ -230,7 +258,7 @@ test("a confirmed resize feature permits direct Upgrade while removal is still i
   const {markdown:unknown}=review([ok,ok],"unknown",[ok,failed]);
   assert.doesNotMatch(unknown,/automatic resizing active|removal active/i);
   const {report,markdown:both}=review([ok,ok],"on",[ok,ok]);
-  assert.doesNotMatch(both,/reference failed|reference used|Next step|before removal/i);
+  assert.doesNotMatch(both,/reference failed|reference used|Before release|before removal/i);
   delete report.runtime.version;
   assert.ok(parseDraftReport(report).ok);
 });
@@ -241,7 +269,7 @@ test("a partial install or missing evidence cannot be mistaken for a failed inst
   assert.match(top,/command failed.*devnet/i);
   assert.match(top,/new build landed despite a command failure/i);
   for (const text of [top,review([ok,skipped],"off").markdown,review([ok,ok],"off",[ok,partial]).markdown]) {
-    assert.doesNotMatch(text,/reference failed to replace|Upgrade failed|Next step.*direct `Upgrade`/i);
+    assert.doesNotMatch(text,/reference failed to replace|Upgrade failed|Before release|rehearse direct `Upgrade`/i);
   }
 });
 

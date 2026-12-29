@@ -38,7 +38,7 @@ Commands:
   runtime <old.so> <new.so> Rehearse a larger upgrade locally with SIMD-0685 off and on
     --test "<cmd>"          Required local upgrade command
     --base "<cmd>"          Optional reference command for the same two builds
-    --cluster <cluster>     Read finalized gate status from devnet or mainnet-beta (default offline)
+    --cluster <cluster>     Check finalized activation on devnet or mainnet-beta (read-only, default offline)
   events <program> <reader> Compare Anchor events in a plain .rs file or generated IDL against a reader IDL
   init                      Add .github/workflows/draft-preview.yml to this repository
   deploy <program.so>       Reserve (or reuse) a devnet lease, deploy/upgrade .so, verify on-chain, print links

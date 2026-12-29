@@ -13,11 +13,15 @@ The reference used `ExtendProgram` when allowed. With `ExtendProgram` disabled, 
 
 **Target cluster** · Activation unchecked
 
-**Next step** · Confirm automatic resizing on the target cluster. If active, test direct `Upgrade` without the separate extension.
+**Untested** · Application behavior and upgrades without automatic resizing.
 
-**Untested** · Application behavior and upgrades without automatic resizing. Run application tests on the new build.
+**Before release**
 
-[Original measurements](https://github.com/0sumTX/draft-preview/actions/runs/52600838926/attempts/1) · [Compare the commands](upgrade.sh) · [Read the CI check](../../.github/workflows/ci.yml)
+1. Check SIMD-0433 activation on the target cluster with a read-only lookup.
+2. If active, rehearse direct `Upgrade` locally without the separate extension.
+3. Run application tests locally on the upgraded build.
+
+[Original measurements](https://github.com/0sumTX/draft-preview/actions/runs/52602788920/attempts/1) · [Compare the commands](upgrade.sh) · [Read the CI check](../../.github/workflows/ci.yml)
 
 ---
 
@@ -36,4 +40,4 @@ node ../../cli.mjs runtime target/small/draft_hello.so target/big/draft_hello.so
   --base 'bash upgrade.sh extend' --test 'bash upgrade.sh'
 ```
 
-This example runs locally. Add `--cluster devnet` to read finalized activation separately. [Use your own deployment command](../../GUIDE.md#rehearse-a-solana-rule-change).
+Add `--cluster devnet` for a read-only activation check. Both upgrade commands still run on local validators. [Use your own deployment command](../../GUIDE.md#rehearse-a-solana-rule-change).
