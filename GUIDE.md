@@ -140,7 +140,7 @@ The job summary shows the first difference, the number of reader events compared
 
 [See the pinned Ubuntu job](.github/workflows/ci.yml) for a complete run with two builds of the bundled Hello program. The default preview workflow skips this check.
 
-**Opt-in release candidate.** Will the team's deployment command still install a larger build when Solana disables `ExtendProgram`? Draft runs the same upgrade with [SIMD-0685](https://solana.com/upgrades/simpler-program-deploys) off and on. Add a reference command to compare two deployment tools. Both use the same pair of program binaries. You supply the commands and their provenance. Draft does not check out another revision.
+**Opt-in from v1.12.0.** Will the team's deployment command still install a larger build when Solana disables `ExtendProgram`? Draft runs the same upgrade with [SIMD-0685](https://solana.com/upgrades/simpler-program-deploys) off and on. Add a reference command to compare two deployment tools. Both use the same pair of program binaries. You supply the commands and their provenance. Draft does not check out another revision.
 
 Use Node 20+, Bash, `solana-keygen` and `solana-test-validator` from Agave 4.5.2 on an isolated runner. This example also uses the matching `solana` CLI. Run from a checkout containing this Action and your two builds.
 
@@ -150,6 +150,36 @@ node cli.mjs runtime old.so larger.so --test "$upgrade" --cluster devnet
 ```
 
 Replace `--test "$upgrade"` with `--test 'bash ci/upgrade.sh'` to exercise your actual tooling. Optionally add `--base 'bash ci/previous-upgrade.sh'`. Rerun the command on a schedule to recheck a fixed release as activation changes. No schedule runs by default.
+
+### Check several upgrade paths
+
+A dashboard and a release script can upgrade the same program differently. Give each path a name and a command to see both in one PR review. The following example compares the dashboard against an earlier version and also checks the release script.
+
+```bash
+node cli.mjs runtime old.so larger.so \
+  --workflow "Release script" --test 'bash ci/release.sh' \
+  --workflow Dashboard --base 'bash ci/previous-dashboard.sh' --test 'bash ci/dashboard.sh' \
+  --balance-sol 3 --cluster devnet
+```
+
+- Begin each group with `--workflow`. Give it one `--test` and optionally one `--base`. Draft runs up to eight groups in order, using two fresh validators per command. Choose distinct, public names of up to 48 ASCII letters, digits, single spaces, underscores, hyphens or dots between digits. Start with a letter or digit. Names are case-insensitive for uniqueness. Draft runs only the paths you supply.
+- All paths share the builds and cluster observation. The most serious proposed result leads the review, in order of failed, incomplete, changed and passed. A passing path cannot hide a failure in another path. A reference is a comparison, so its own nonzero exit alone does not fail the proposed change.
+- Optional `--balance-sol` sets the temporary payer's balance on every local ledger. Draft checks it over RPC before running each command. Use a positive decimal SOL amount with at most nine decimal places, up to 9007199.254740991 SOL. Omit it for the validator's default mint. For a fixed balance, each available ending balance is a confirmed read. Rent, refunds and transfers can all affect it. A successful run shows that balance sufficed for this case. It does not establish the minimum balance or a fee saving.
+
+**Explain a refusal.** A failing command can write one JSON object to the per-run file at `DRAFT_DIAGNOSTIC_PATH` before returning its usual nonzero exit. For example, if your client rejects the upgrade for insufficient funds, write its actual upfront requirement in integer lamports.
+
+```js
+import { writeFileSync } from "node:fs";
+if (result.reason === "no_funds" && process.env.DRAFT_DIAGNOSTIC_PATH) {
+  writeFileSync(process.env.DRAFT_DIAGNOSTIC_PATH, JSON.stringify({
+    reason: "no_funds", requiredLamports: result.cost
+  }));
+}
+```
+
+Use `{"reason":"no_funds"}` if the amount is unknown. The other supported values are `{"reason":"extend_rejected"}` and `{"reason":"unsupported_sbpf"}`. Supply only the fields shown, up to 512 bytes. Draft ignores invalid or missing files, raw command output and explanations from successful or interrupted commands. It labels the reason as client-reported. Only the exit, installed bytes and configured rule checks decide the result.
+
+### Interpret the result
 
 - **Inputs.** Supply two workspace files within the Loader v3 size limit. The second must be larger. Set `DRAFT_PROGRAM_ID` for programs with a fixed address. Otherwise the pilot uses Draft's local test address.
 - **Each run.** A fresh local ledger starts with the old binary at that address and SIMD-0433 active. Draft checks the gates and starting bytes through RPC. The command has two minutes to upgrade and confirm. A pass requires exit zero and an exact match with the candidate bytes in ProgramData. Draft looks for a successful top-level `ExtendProgram` in the last four transactions for that address. Silence about that instruction proves nothing.
@@ -168,17 +198,18 @@ Replace `--test "$upgrade"` with `--test 'bash ci/upgrade.sh'` to exercise your 
 
 If you require positive evidence in CI, check that the Action output `verify-status` is `passed`. An advisory or an unavailable cluster observation can return zero. A failure under both rules takes precedence over missing activation. A reference command failure alone never blocks the candidate. These observations cover the supplied upgrade commands. They do not verify app behavior, multisig execution or general cluster compatibility.
 
-**PR review.** Use a trusted same-repo job with this Action checked out locally and Agave already on `PATH`. The existing [report contract](#structured-report-contract-0txdraftreportv1) puts the result in the Draft review. Use a fresh report filename inside the workspace. Use `comment: false` for a job summary only. The standalone CLI also writes a GitHub step summary when no report path is set.
+**PR review.** Use a trusted same-repo job after checkout with Agave already on `PATH`. The existing [report contract](#structured-report-contract-0txdraftreportv1) puts the result in the Draft review. Use a fresh report filename inside the workspace. Use `comment: false` for a job summary only. The standalone CLI also writes a GitHub step summary when no report path is set.
 
 ```yaml
-- uses: ./
+- uses: 0sumTX/draft-preview@v1.12.0
   with:
     mode: verify
     so-path: larger.so
     report-path: runtime-report.json
     verify-cmd: >-
       node "$GITHUB_ACTION_PATH/cli.mjs" runtime old.so "$DRAFT_SO_PATH"
-      --test 'bash ci/upgrade.sh' --cluster devnet
+      --workflow "Release script" --test 'bash ci/release.sh'
+      --workflow Dashboard --test 'bash ci/dashboard.sh' --cluster devnet
 ```
 
 ## When a test disappears

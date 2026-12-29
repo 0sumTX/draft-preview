@@ -3,13 +3,14 @@ import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { randomInt } from "node:crypto";
 import { once } from "node:events";
-import { appendFileSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, closeSync, constants, fstatSync, mkdtempSync, openSync, readSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, sep } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { parseArgs } from "node:util";
 import { checkBinaryHash } from "./lib.mjs";
-import { runtimeReview } from "./runtime-review.mjs";
+import { runtimeReview, validDiagnostic, validNames } from "./runtime-review.mjs";
+import { fundingArgs, parseBalance } from "./runtime-balance.mjs";
 import { DRAFT_REPORT_SCHEMA } from "./report.mjs";
 import { readWorkspaceFile } from "./program.mjs";
 
@@ -63,18 +64,16 @@ export async function targetGate(cluster, read = rpc) {
   }
 }
 
-export function result({pair,base,target,version,from,to,before,after,extensions = []}) {
+export function result({pair,base,workflows,target,version,from,to,before,after,extensions = [],balanceLamports}) {
   const state = target?.state;
-  const runtime = {pair,base,target,before,after,extensions,version};
-  const {status,missing,headline,body} = runtimeReview(runtime);
+  const runtime = {target,before,after,version,balanceLamports,...(workflows ? {workflows} : {pair,base,extensions})};
+  const {status,missing,headline,body,details,rows} = runtimeReview(runtime);
   const rollout = target ? target.cluster + " · removal " +
     ({on:"active",off:"inactive",unknown:"unknown"}[state]) +
     (target.resize ? " · resizing " + target.resize : "") +
     (target.slot != null ? " at finalized slot " + target.slot : "") : "Offline · activation unchecked";
-  const describe = ({code,bytes}) => (code === null ? "interrupted" : "exit " + code) + ", " + bytes;
-  const rows = [...(base ? [["Reference",...base.map(describe)]] : []),["Candidate",...pair.map(describe)]];
   const summary = "SIMD-0685 · " + rollout + ". " +
-    rows.map(([label,off,on]) => label + " · off " + off + ", on " + on).join(". ") + ".";
+    (workflows ? headline : rows.map(([label,off,on]) => label + " · off " + off + ", on " + on).join(". ")) + ".";
   const scope = "Local Agave " + version + " · SIMD-0685 · " + before + " → " + after + " bytes";
   const note = extensions.length ? extensions.join(" and ") +
     " used ExtendProgram with removal off."
@@ -84,8 +83,7 @@ export function result({pair,base,target,version,from,to,before,after,extensions
     scope:scope+" · "+from.slice(0,12)+" → "+to.slice(0,12),binary_sha256:to,
     limitations:["Isolated local rule change. App behavior, governance and other cluster settings are untested."],
     findings:status === "passed" ? [] : [{severity:status === "failed" ? "error" : "warn",title:headline,detail:note}]};
-  const markdown = ["## Draft · " + headline,"",body,"","<details><summary>Command exits and installed bytes</summary>","", "| Upgrade command | Removal off | Removal on |",
-    "| --- | --- | --- |", ...rows.map(row => "| " + row.join(" | ") + " |"), "",scope,
+  const markdown = ["## Draft · " + headline,"",body,"","<details><summary>Command exits and installed bytes</summary>","",details,"",scope,
     "", "SHA-256 · " + from.slice(0,12) + " → " + to.slice(0,12), "", note,report.limitations[0],"","</details>"].join("\n");
   // A public RPC outage alone cannot block a release or verify the rollout.
   return {report,markdown,exit:status === "failed" ? 1 : missing ? 2 : 0};
@@ -123,7 +121,25 @@ export async function installed(url, program, old, next, read = rpc) {
   }
 }
 
-async function runOnce({home, old, next, program, wallet, authority, env}, command, enabled) {
+// The command may report a known refusal. Never forward arbitrary log text or read a link or pipe.
+export function readDiagnostic(path) {
+  let fd;
+  try {
+    fd = openSync(path,constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    const stat = fstatSync(fd);
+    if (!stat.isFile() || stat.size > 512) return;
+    const raw = Buffer.alloc(stat.size);
+    if (readSync(fd,raw) !== raw.length) return;
+    const value = JSON.parse(raw.toString());
+    if (validDiagnostic(value)) return value;
+  } catch {
+    // Missing or malformed explanations cannot change the measured result.
+  } finally {
+    if (fd !== undefined) closeSync(fd);
+  }
+}
+
+async function runOnce({home, old, next, program, wallet, authority, env, balanceLamports}, command, enabled) {
   const dir = mkdtempSync(join(home,"run-"));
   const port = randomInt(12000,29000);
   const url = "http://127.0.0.1:" + port;
@@ -131,7 +147,7 @@ async function runOnce({home, old, next, program, wallet, authority, env}, comma
   writeFileSync(so,next);
   const validator = spawn("solana-test-validator",["--quiet","--bind-address","127.0.0.1","--url","localhost",
     "--ledger","ledger","--warp-slot","64","--rpc-port",String(port),"--faucet-port",String(port+2),"--gossip-port",String(port+3),
-    "--mint",authority,"--upgradeable-program",program,join(home,"old.so"),authority,
+    ...fundingArgs(dir,authority,balanceLamports),"--upgradeable-program",program,join(home,"old.so"),authority,
     ...(enabled ? [] : ["--deactivate-feature",removal])],{cwd:dir,env,stdio:"ignore"});
   let stopped = false;
   const done = once(validator,"close").catch(() => {}).then(() => { stopped = true; });
@@ -146,12 +162,15 @@ async function runOnce({home, old, next, program, wallet, authority, env}, comma
     assert(resize === "on", "Cannot confirm automatic resizing (SIMD-0433).");
     assert(state === (enabled ? "on" : "off") && typeof version === "string" && /^\d{1,5}\.\d{1,5}\.\d{1,5}$/.test(version),
       "Could not confirm SIMD-0685. Use Agave 4.5.2.");
-    assert(!stopped && (await rpc(url,"getBalance",[authority,{commitment:"confirmed"}])).value > 0 &&
+    const balance = async () => (await rpc(url,"getBalance",[authority,{commitment:"confirmed"}])).value;
+    const start = await balance();
+    assert(!stopped && (balanceLamports === undefined ? start > 0 : start === balanceLamports) &&
       await installed(url,program,old,next) === "original installed", "Local ledger does not match the test fixture.");
-    // CLI tools can print temporary signer recovery material. Only report the exit and observed bytes.
+    // CLI tools can print temporary signer recovery material. Keep stdout and stderr private.
+    const diagnosticPath = join(dir,"diagnostic.json");
     const child = spawn("bash",["-euo","pipefail","-c",command],{stdio:"ignore",detached:true,
       env:{...env,HOME:dir,ANCHOR_WALLET:wallet,DRAFT_PROGRAM_ID:program,DRAFT_SO_PATH:so,
-        DRAFT_RPC_URL:url,SOLANA_RPC_URL:url,ANCHOR_PROVIDER_URL:url}});
+        DRAFT_DIAGNOSTIC_PATH:diagnosticPath,DRAFT_RPC_URL:url,SOLANA_RPC_URL:url,ANCHOR_PROVIDER_URL:url}});
     const timer = setTimeout(() => {
       try { process.kill(-child.pid,"SIGKILL"); } catch { /* Already exited. */ }
     },120000);
@@ -159,7 +178,13 @@ async function runOnce({home, old, next, program, wallet, authority, env}, comma
     // A later check can fail even if the upgrade landed on this ledger.
     const bytes = stopped ? "bytes unknown" : await installed(url,program,old,next);
     const extended = !enabled && !stopped && await observedExtension(url,program).catch(() => false);
-    return {version,code,bytes,extended};
+    const run = {version,code,bytes,extended};
+    if (code && code !== 126 && code !== 127) run.diagnostic = readDiagnostic(diagnosticPath);
+    if (!stopped && balanceLamports !== undefined) {
+      const end = await balance().catch(() => null);
+      if (Number.isSafeInteger(end) && end >= 0) run.endLamports = end;
+    }
+    return run;
   } finally {
     if (!stopped) {
       validator.kill("SIGTERM");
@@ -171,11 +196,38 @@ async function runOnce({home, old, next, program, wallet, authority, env}, comma
   }
 }
 
+export function parseRuntimeArgs(args) {
+  const {tokens,positionals} = parseArgs({args,allowPositionals:true,tokens:true,
+    options:{workflow:{type:"string"},test:{type:"string"},base:{type:"string"},cluster:{type:"string"},"balance-sol":{type:"string"}}});
+  const workflows = [];
+  const options = {};
+  let current;
+  for (const {kind,name,value} of tokens) {
+    if (kind !== "option") continue;
+    if (name === "workflow") {
+      current = {name:value};
+      workflows.push(current);
+      continue;
+    }
+    const command = name === "test" || name === "base";
+    if (command && !current) {
+      current = {};
+      workflows.push(current);
+    }
+    const dest = command ? current : options;
+    assert(!Object.hasOwn(dest,name) && value.trim(), "Supply --" + name + " once" + (command ? " per workflow." : "."));
+    dest[name] = value;
+  }
+  assert(positionals.length === 2 && workflows.length && workflows.every(w => w.test),
+    'Usage: runtime <old.so> <larger.so> [--workflow <name>] --test "<command>" [--base "<command>"] [--balance-sol <amount>] [--cluster devnet|mainnet-beta]');
+  assert((workflows.length === 1 && workflows[0].name === undefined) || validNames(workflows),
+    "Use up to eight unique workflow names. Start with a letter or digit and use up to 48 letters, digits, single spaces, hyphens, underscores or dots between digits.");
+  const amount = options["balance-sol"];
+  return {positionals,workflows,cluster:options.cluster,balanceLamports:amount === undefined ? undefined : parseBalance(amount)};
+}
+
 export async function runtime(args) {
-  const {values:{test,base,cluster},positionals} = parseArgs({args,allowPositionals:true,
-    options:{test:{type:"string"},base:{type:"string"},cluster:{type:"string"}}});
-  assert(positionals.length === 2 && test?.trim() && (base === undefined || base.trim()),
-    'Usage: runtime <old.so> <larger.so> --test "<command>" [--base "<command>"] [--cluster devnet|mainnet-beta]');
+  const {positionals,workflows,cluster,balanceLamports} = parseRuntimeArgs(args);
   const [old,next] = positionals.map(path => readWorkspaceFile(process.cwd(),path,
     {label:"program",maxBytes:10*1024*1024-45,encoding:null}).raw);
   assert(old.length && next.length > old.length,"Choose a larger second build to exercise program growth.");
@@ -197,21 +249,26 @@ export async function runtime(args) {
     const authority = execFileSync("solana-keygen",["pubkey",wallet],{env,encoding:"utf8"}).trim();
     writeFileSync(join(home,"old.so"),old);
     let version;
-    const extensions = [];
-    async function measure(label,command) {
-      const outcomes = [];
-      for (const enabled of [false,true]) {
-        const run = await runOnce({home,old,next,program,wallet,authority,env},command,enabled);
-        version ??= run.version;
-        assert(run.version === version,"Validator version changed between runs.");
-        if (run.extended) extensions.push(label);
-        outcomes.push(run);
+    const measured = [];
+    for (const {name,test,base} of workflows) {
+      const extensions = [];
+      async function measure(label,command) {
+        const outcomes = [];
+        for (const enabled of [false,true]) {
+          const run = await runOnce({home,old,next,program,wallet,authority,env,balanceLamports},command,enabled);
+          version ??= run.version;
+          assert(run.version === version,"Validator version changed between runs.");
+          if (run.extended) extensions.push(label);
+          outcomes.push(run);
+        }
+        return outcomes;
       }
-      return outcomes;
+      const reference = base && await measure("Reference",base);
+      const pair = await measure("Candidate",test);
+      measured.push({name,base:reference,pair,extensions});
     }
-    const reference = base && await measure("Reference",base);
-    const pair = await measure("Candidate",test);
-    const {report,markdown,exit} = result({base:reference,pair,target,version,extensions,
+    const checks = measured[0].name === undefined ? measured[0] : {workflows:measured};
+    const {report,markdown,exit} = result({...checks,target,version,balanceLamports,
       from:checkBinaryHash(old),to,before:old.length,after:next.length});
     console.log(markdown);
     if (DRAFT_REPORT_PATH) {

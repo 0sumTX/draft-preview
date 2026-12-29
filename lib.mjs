@@ -1619,7 +1619,7 @@ export function formatComment(report) {
   if (compact) {
     const label = runtime ? "Command exits and verification details" : eventOnly ? "Event check details" : "Build, verification and lease details";
     out.push("", "<details><summary>" + label + "</summary>", "");
-    if (runtime) out.push(escapeMd(dr.summary), "", escapeMd(dr.scope), "");
+    if (runtime) out.push(escapeMd(dr.summary), "", runtime.details, "", escapeMd(dr.scope), "");
   } else {
     out.push("", "### Evidence", "");
   }

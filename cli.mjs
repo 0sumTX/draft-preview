@@ -36,8 +36,10 @@ GitHub Action previews start with seven days and support two seven-day renewals.
 
 Commands:
   runtime <old.so> <new.so> Rehearse a larger upgrade locally with SIMD-0685 off and on
-    --test "<cmd>"          Required local upgrade command
-    --base "<cmd>"          Optional reference command for the same two builds
+    --workflow "<name>"     Start a named set of commands. Repeat for up to eight workflows
+    --test "<cmd>"          Required local upgrade command for this workflow
+    --base "<cmd>"          Optional reference for this workflow and the same two builds
+    --balance-sol <amount>  Set the temporary payer's starting SOL on every local ledger
     --cluster <cluster>     Check finalized activation on devnet or mainnet-beta (read-only, default offline)
   events <program> <reader> Compare Anchor events in a plain .rs file or generated IDL against a reader IDL
   init                      Add .github/workflows/draft-preview.yml to this repository
