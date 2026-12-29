@@ -1,6 +1,6 @@
 name: "Draft — Solana PR Previews"
 author: "0tx"
-description: "Deploy a Solana program to devnet from a pull request. Reviewers get a live preview link. No wallet or repository secrets required."
+description: "Share a live Solana devnet preview on a pull request and check what got deployed. No wallet or repository secrets required."
 branding:
   icon: "upload-cloud"
   color: "black"

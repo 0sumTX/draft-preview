@@ -1,5 +1,5 @@
 name: ci
-run-name: Draft · Did this CLI change introduce, keep or fix an upgrade failure?
+run-name: Draft · Did the CLI change break the upgrade?
 
 on:
   push:

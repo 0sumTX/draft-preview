@@ -26,36 +26,36 @@ import {
   verifyProgram,
 } from "./lib.mjs";
 
-const USAGE = `0tx draft CLI — Solana devnet previews & verification with 0 SOL (https://0tx.io/draft)
+const USAGE = `Draft by 0tx · Solana releases and devnet previews
+https://0tx.io/draft
 
-Free CLI leases start at 7 days with --max-bytes 65536 or less, otherwise 1 day.
-Two successful devnet transactions invoking your program at least an hour apart
-during day one can extend a one-day lease to 7 days total. Check status for the expiry.
-Upload within one hour to keep the ID.
-GitHub Action previews start with seven days and support two seven-day renewals.
-
-Commands:
-  compat [--demo]           Review this checkout locally or replay recorded CLI results anywhere
-  runtime <old.so> <new.so> Rehearse a larger upgrade locally with SIMD-0685 off and on
+Check a release
+  compat                    Find deploy commands, CLI versions and RPC limits
+  compat --demo             Compare six recorded local upgrades
+  runtime <old.so> <new.so> Test a larger upgrade locally with and without ExtendProgram
     --workflow "<name>"     Start a named set of commands. Repeat for up to eight workflows
     --test "<cmd>"          Required local upgrade command for this workflow
     --base "<cmd>"          Optional reference for this workflow and the same two builds
-    --fail-on-regression    Block a new local failure relative to --base for every workflow
+    --fail-on-regression    Fail on a new local regression. Requires --base for each workflow
     --balance-sol <amount>  Set the temporary payer's starting SOL on every local ledger
-    --cluster <cluster>     Check finalized activation on devnet or mainnet-beta (read-only, default offline)
-  events <program> <reader> Compare Anchor events in a plain .rs file or generated IDL against a reader IDL
+    --cluster <cluster>     Read finalized status on devnet or mainnet-beta (default offline)
+  events <program> <reader> Compare Anchor events (.rs or IDL) with a reader IDL
+
+Share a devnet preview
   init                      Add .github/workflows/draft-preview.yml to this repository
-  deploy <program.so>       Reserve (or reuse) a devnet lease, deploy/upgrade .so, verify on-chain, print links
-    --build "<cmd>"         Run build command after reserving DRAFT_PROGRAM_ID
+  deploy <program.so>       Deploy or upgrade a program on devnet and verify its bytes
+    --build "<cmd>"         Build after reserving DRAFT_PROGRAM_ID
     --idl <path.json>       Upload Anchor/Codama IDL JSON after deploy
     --receipt <path.json>   Upload LiteSVM execution receipt JSON (0tx.litesvm.receipt.v1) after deploy
-    --expected-sha256 <hex> Verify local and uploaded bytes match an exact 64-char SHA-256 digest
+    --expected-sha256 <hex> Check local and uploaded bytes against this SHA-256 digest
     --max-bytes <int>       Upload cap for a new ID in bytes (default 524288, maximum 2097152)
     --pad                   Zero-pad .so to --max-bytes
-  verify                    Check live on-chain ProgramData SHA-256 against the active lease
+  verify                    Compare the deployed bytes with the active lease
   idl <path.json>           Upload Anchor/Codama IDL JSON to the active lease (hosted publicly with CORS)
   receipt <path.json>       Upload LiteSVM execution receipt JSON to the active lease preview page
-  litesvm                   Run locked Cargo LiteSVM tests and emit an execution + binary receipt
+
+Test a build
+  litesvm                   Run locked Cargo tests and record which build ran
     --strict                Exit 2 on confirmed test-integrity issues or PR regressions
     --so <program.so>       Verify whether this deploy binary was loaded and invoked in tests
     --idl <idl.json>        Decode custom program error codes using an Anchor/Codama IDL
@@ -65,13 +65,22 @@ Commands:
   check                     Review committed Solana RPC tests and print Markdown for a PR
     --base <ref>            Compare changed tests with the branch point (e.g. upstream/main)
     --repo <owner/repo>     Link to the exact lines in the fork at HEAD
+
+Manage a preview
   fund-tester <pubkey>      Request one devnet drip per deployed lease (shares drip limits)
   extend                    Renew a deployed free Action lease in its final 72 hours (twice per ID)
   status                    Show current lease status, fronted rent, and links
   close                     Close the lease early, reclaim devnet SOL rent, and delete local lease file
 
-Options:
-  --lease <path>            Lease credential file (default: .draft-lease.json; keep gitignored!)
+Preview lifetime
+  Upload within an hour to keep your ID. Run status to see when it expires.
+  CLI previews start at 7 days for --max-bytes up to 65536, otherwise 1 day.
+  A one-day preview can last 7 days if two successful devnet transactions call
+  your program at least an hour apart on day one.
+  GitHub previews start at 7 days with two 7-day renewals.
+
+Options
+  --lease <path>            Lease credentials. Keep .draft-lease.json out of Git.
   --api-url <url>           Override API base URL (default: https://0tx.io)
 `;
 
@@ -119,7 +128,7 @@ async function main() {
       const { compat } = await import("./compat.mjs");
       console.log(compat(rawArgs.slice(1)));
     } catch (err) {
-      console.error("Draft · Compatibility review incomplete · " + err.message);
+      console.error("Draft · Check incomplete · " + err.message);
       process.exitCode = 2;
     }
     return;

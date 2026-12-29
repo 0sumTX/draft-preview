@@ -1,11 +1,13 @@
 ---
 name: draft-preview
-description: Deploy, verify, and review Solana programs on devnet with 0 SOL in GitHub Actions or via CLI (0tx.io/draft). Use when setting up Solana devnet PR previews, prefilled simulation examples, custom verification reports, LiteSVM receipts, or funding a devnet tester wallet.
+description: Review Solana release scripts, compare local upgrades and create live devnet previews on GitHub pull requests.
 ---
 
 # Draft
 
-**Test branch.** Start from the checkout root with `npx --yes github:0sumTX/draft-preview#test/runtime-compat compat`. Report paths, skipped coverage and the next test. Source hints do not confirm a failure. Use `compat --demo` for a recorded example only. [Compare release commands](GUIDE.md#compare-release-commands) with a trusted `--base` per workflow. Only enable `--fail-on-regression` when local regressions should block regardless of activation.
+**Check a release.** Run `npx --yes github:0sumTX/draft-preview compat` from the project root. Report the file and line, what could fail and the next check. Verify the CLI with `solana --version` in the release job. A scan cannot confirm a runtime failure or clear a release. Note any skipped files. Use `compat --demo` only for recorded results.
+
+**Compare upgrades.** Use [runtime with a reference](GUIDE.md#compare-release-commands) to distinguish new regressions, existing failures and fixes. Run trusted commands on an isolated local validator. Check the installed bytes even if the command failed. Use `--fail-on-regression` with `--base` for each workflow to block new local regressions regardless of activation.
 
 Deploy, verify on-chain, and review Solana sBPF v3+ programs on devnet with **0 SOL, no funded CI wallet, no RPC key, and no 0tx account**, backed by [0tx.io/draft](https://0tx.io/draft).
 

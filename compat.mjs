@@ -5,42 +5,76 @@ import { join } from "node:path";
 import { compareCommands, comparisonLabels, installCell } from "./runtime-review.mjs";
 
 const demoUrl = "https://github.com/0sumTX/draft-preview/actions/runs/52610443317";
-const guide = "https://github.com/0sumTX/draft-preview/blob/v1.12.0/GUIDE.md#rehearse-a-solana-rule-change";
+const guide = "https://github.com/0sumTX/draft-preview/blob/v1.13.0/GUIDE.md#rehearse-a-solana-rule-change";
+const check = "npx --yes github:0sumTX/draft-preview compat";
+const demoHelp = "See the same upgrade on two CLIs · Recorded demo\n  " + check + " --demo";
 
 function demo() {
   // Measured exit codes and byte identities from the public six-run job above.
   const ok = {code:0,bytes:"candidate installed"};
   const old = [ok,{code:1,bytes:"original installed"}], flag = [ok,ok], current = [ok,ok];
   const rows = [["4.4.2",old],["4.4.2 --no-auto-extend",flag],["4.5.2",current]]
-    .map(([name,pair]) => name.padEnd(26) + installCell(pair[0]).padEnd(15) + installCell(pair[1]));
+    .map(([name,pair]) => name.padEnd(26) + installCell(pair[0]).padEnd(22) + installCell(pair[1]));
   const compare = (base,pair) => comparisonLabels[compareCommands(base[1],pair[1])];
   return [
-    "Draft · Recorded demo · Your project was not tested",
-    "With ExtendProgram disabled, CLI 4.4.2 left the old build in place. CLI 4.5.2 installed the upgrade.",
-    "", "solana program deploy     Allowed        Disabled", ...rows,
-    "", "Change the CLI pin with ExtendProgram disabled",
+    "Draft by 0tx · Recorded demo · Your project was not tested",
+    "With ExtendProgram disabled, 4.4.2 left the old build in place.",
+    "4.5.2 installed the upgrade.",
+    "", "solana program deploy     ExtendProgram allowed  ExtendProgram disabled", ...rows,
+    "", "What changed with ExtendProgram disabled?",
     "4.5.2 → 4.4.2   " + compare(current,old),
     "4.4.2 → 4.4.2   " + compare(old,old),
     "4.4.2 → 4.5.2   " + compare(old,current),
-    "", "Six local attempts · Agave 4.5.2 · Automatic resizing on · 15,960 → 315,944 bytes",
+    "", "Six local runs · Agave 4.5.2 · Automatic resizing on",
+    "Test program · 15,960 → 315,944 bytes · Draft checked the installed bytes.",
     "Cluster activation unchecked · Application behavior untested",
-    "Ubuntu CI · " + demoUrl, "Next · Run compat in your Git checkout to check for the 4.4.2 pin.",
+    "Ubuntu CI · " + demoUrl,
+    "", "Check your release scripts from the project root", "  " + check,
   ].join("\n");
 }
 
 function header(fd) {
   const b = Buffer.alloc(64);
   if (readSync(fd,b) !== 64 || b.readUInt32LE(0) !== 0x464c457f || b[4] !== 2 || b[5] !== 1 ||
-      ![247,263].includes(b.readUInt16LE(18))) return {label:"Unknown Solana ELF header. Check your build.", risk:true};
+      ![247,263].includes(b.readUInt16LE(18))) return {label:"Unknown ELF header. Check the Solana build.", risk:true};
   const version = b.readUInt32LE(48);
   return {label:"sBPF v" + version + (version < 3 ? " · Rebuild with cargo build-sbf --arch v3 for Draft." : " · Header only."),risk:version < 3};
+}
+
+// Consume only known global options. Their values may contain private RPC URLs or keypair paths.
+function skipOptions(args) {
+  while (args.startsWith("-")) {
+    const flag = args.match(/^(?:-v|--(?:verbose|no-address-labels|skip-preflight|skip-seed-phrase-validation|use-quic|use-udp|use-tpu-client))\s+/);
+    if (flag) {
+      args = args.slice(flag[0].length);
+      continue;
+    }
+    const option = args.match(/^(?:-[ukC](?:=|\s+)?|--(?:url|keypair|config|commitment|output|ws)(?:=|\s+))/);
+    if (!option) return "";
+    const value = args.slice(option[0].length).match(/^(?:"[^"]+"|'[^']+'|\$\{\{[^}]+\}\}|[^\s"'#;&|]+)\s+/);
+    if (!value) return "";
+    args = args.slice(option[0].length + value[0].length);
+  }
+  return args;
+}
+
+function programCommand(line) {
+  const cli = line.match(/^(?:-\s+)?(?:run:\s+["']?)?@?solana\s+/);
+  if (!cli) return;
+  const args = skipOptions(line.slice(cli[0].length));
+  const program = args.match(/^program\s+/);
+  if (!program) return;
+  const command = skipOptions(args.slice(program[0].length));
+  if (/^(?:extend|deploy)\s+(?:-h|--help)(?:\s|$)/.test(command)) return;
+  return command.match(/^(extend|deploy)(?=\s|$|[;&|])/)?.[1];
 }
 
 function inspect(file, source, add, pins) {
   const js = /\.[cm]?[jt]sx?$/.test(file);
   let comment = false;
-  for (const [index,raw] of source.split(/\r?\n/).entries()) {
-    const line = raw.trim();
+  const lines = source.split(/\r?\n/);
+  for (let index=0;index<lines.length;index++) {
+    let line = lines[index].trim();
     const at = file + ":" + (index+1);
     if (js) {
       if (line.startsWith("/*")) comment = true;
@@ -50,13 +84,18 @@ function inspect(file, source, add, pins) {
       }
       if (line.startsWith("//")) continue;
       const cap = line.match(/(?:^|[{,])\s*["']?maxSupportedTransactionVersion["']?\s*:\s*([01])\s*(?=[,}]|$)/);
-      if (cap) add("readers",at + " · RPC ceiling v" + cap[1]);
+      if (cap) add("readers",at + " · RPC limit v" + cap[1] + " (maxSupportedTransactionVersion)");
       continue;
     }
-    if (/^(?:-\s*)?(?:run:\s*)?solana\s+program\s+extend(?:\s|$)/.test(line)) {
-      add("deploy",at + " · solana program extend");
-    }
-    const pin = line.match(/^(?:export\s+)?(?:solana_version|SOLANA_VERSION|AGAVE_VERSION|solana-version)\s*[:=]\s*['"]?v?(\d{1,5}\.\d{1,5}\.\d{1,5})['"]?\s*(?:#.*)?$/) ??
+    if (!line || line.startsWith("#")) continue;
+    const start = index;
+    while (index+1 < lines.length && lines[index].endsWith("\\")) index++;
+    if (index > start) line = lines.slice(start,index+1).join("\n").replace(/\\\n/g,"").trim();
+    const command = programCommand(line);
+    if (command === "extend") add("deploy",at + " · solana program extend");
+    if (command === "deploy") add("commands",at + " · solana program deploy · Check the CLI version");
+    const pin = line.match(/^(?:export\s+)?(?:solana|agave)(?:[-_]cli)?[-_]version\s*[:=]\s*['"]?v?(\d{1,5}\.\d{1,5}\.\d{1,5})['"]?\s*(?:#.*)?$/i) ??
+      line.match(/^(?:-\s+)?(?:run:\s+)?(?:agave|solana)-install\s+init\s+['"]?v?(\d{1,5}\.\d{1,5}\.\d{1,5})['"]?(?:\s|$)/) ??
       line.match(/^(?:-\s*)?(?:run:\s*)?(?:sh|curl)\s+.*release\.anza\.xyz\/v(\d{1,5}\.\d{1,5}\.\d{1,5})\/install\b/);
     if (pin) {
       if (!pins.has(pin[1])) pins.set(pin[1],[]);
@@ -67,7 +106,15 @@ function inspect(file, source, add, pins) {
 
 export function compat(args) {
   if (args.length === 1 && args[0] === "--demo") return demo();
-  if (args.length) throw new Error("Usage: compat [--demo]");
+  if (args.length === 1 && ["--help","-h"].includes(args[0])) return [
+    "Draft by 0tx · Check a Solana release",
+    "", "Find deploy commands, CLI versions, RPC limits and local program builds.",
+    "Run from a Git project with Node 20 or later. Your files stay local.",
+    "  " + check, "", demoHelp,
+    "", "To test an upgrade on a local validator, use runtime.",
+    guide,
+  ].join("\n");
+  if (args.length) throw new Error("Use compat to check your repo or compat --demo to see a recorded upgrade.");
   const root = realpathSync(process.cwd());
   let files;
   try {
@@ -75,11 +122,11 @@ export function compat(args) {
       {encoding:"utf8",stdio:["ignore","pipe","ignore"],maxBuffer:16*1024*1024}).split("\0")
       .filter(f=>/(?:^|\/)(?:Anchor\.toml|Makefile)$|\.(?:sh|bash|ya?ml|[cm]?[jt]sx?)$/.test(f));
   } catch {
-    throw new Error("Could not list the Git checkout. Run from your repo or try compat --demo anywhere.");
+    throw new Error("Could not list project files. Check that Git is installed and run from your repo.\n\n" + demoHelp);
   }
 
   const builds = "target/deploy";
-  const results = {deploy:[],readers:[],builds:[]};
+  const results = {deploy:[],commands:[],readers:[],builds:[]};
   const pins = new Map();
   let skipped = 0, count = 0, total = 0, risks = 0;
   try {
@@ -91,7 +138,7 @@ export function compat(args) {
   }
   const add = (group,text) => {
     if (results[group].length < 9) results[group].push(text);
-    risks++;
+    if (group !== "commands") risks++;
   };
   for (const file of new Set(files.sort())) {
     let fd;
@@ -118,20 +165,21 @@ export function compat(args) {
     }
   }
   if (results.deploy.length) {
-    results.deploy[0] += "\nIf ExtendProgram is disabled, this step can fail before the new build is installed.";
+    results.deploy[0] += "\n  If ExtendProgram is disabled, this step can fail before the new build is installed.";
   }
   for (const [version,locations] of pins) {
-    const hint = version === "4.4.2" || version === "4.3.2" ? "Can auto-extend on growth. Check the release job." :
-      version === "4.5.2" ? "The demo installed under both rules. Your deployment is untested." :
-      "Untested here. Confirm the version used to deploy.";
+    const testedFailure = version === "4.4.2" || version === "4.3.2";
+    const hint = testedFailure ? "In our local test with ExtendProgram disabled, the default deploy\n  left the original build in place." :
+      version === "4.5.2" ? "Installed the demo upgrade under both rules." :
+      "Untested version. Check the CLI in your release job.";
     const where = locations.length === 1 ? "" : " · " + locations.length + " locations";
-    results.deploy.push(locations[0] + " · CLI " + version + " pin" + where + " · " + hint);
+    results.deploy.push(locations[0] + " · CLI " + version + " pin" + where + "\n  " + hint);
     if (locations.length > 1) results.deploy.push("Also " + locations.slice(1,3).join(", ") + (locations.length > 3 ? " …" : ""));
-    if (version === "4.4.2" || version === "4.3.2") risks++;
+    if (testedFailure) risks++;
   }
   const output = [
-    "Draft · Local compatibility review · " + count + (count === 1 ? " file checked" : " files checked") + (skipped ? " · Partial · " + skipped + " skipped" : ""),
-    "Source hints and ELF headers only · No commands rehearsed · Cluster activation unchecked",
+    "Draft by 0tx · Local compatibility review · " + count + (count === 1 ? " file checked" : " files checked") + (skipped ? " · Partial · " + skipped + " skipped" : ""),
+    "Source and ELF headers only · No upgrade rehearsed · Cluster activation unchecked",
   ];
   function section(title,items,action) {
     if (!items.length) return;
@@ -139,13 +187,19 @@ export function compat(args) {
     if (items.length > 8) output.push("  Additional matches omitted. Run from a narrower subdirectory.");
     if (action) output.push(action);
   }
-  section("Program growth · SIMD-0685",results.deploy,
-    "Check the actual release CLI and automatic resizing. Rehearse a larger build with and without ExtendProgram.\n" + guide);
+  const versionCheck = "Run solana --version in your release job.";
+  const growth = results.deploy.concat(results.commands);
+  section("Program upgrades · SIMD-0685",growth,
+    "\n" + versionCheck + " Check automatic resizing.\nRehearse a larger build with and without ExtendProgram.\n" + guide);
   section("Transaction readers · SIMD-0759",results.readers,
-    "If these calls read v2 transactions, replay a v2 response through the reader before changing the limit.");
+    "Expect v2 transactions? Replay a v2 response through this reader before raising the limit.");
   section("Program headers · target/deploy",results.builds);
-  if (!count) output.push("", "No supported files checked. Run from a Solana project root with scripts or target/deploy/*.so.");
-  else if (!risks) output.push("", "No matching risk patterns in the files checked. Runtime compatibility remains untested.");
-  output.push("", "Try the recorded CLI comparison with compat --demo.");
+  if (!count) output.push("", "No supported files checked. Run from your Solana project root.",
+    "Draft looks for scripts, configuration, JS/TS readers and target/deploy/*.so.");
+  else if (!risks) {
+    output.push("", "No matching risk patterns found. Runtime compatibility remains untested.");
+    if (!growth.length) output.push("Next · " + versionCheck + " Rehearse a larger upgrade.");
+  }
+  output.push("", demoHelp);
   return output.join("\n");
 }

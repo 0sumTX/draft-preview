@@ -1,76 +1,63 @@
 # Draft
 
-## Try Draft in a minute
+Check a Solana release before you ship. Rehearse an upgrade locally or give reviewers a live devnet preview on a pull request.
 
-From a Solana Git checkout with Node 20+ run
+## Check your release scripts
 
-```sh
-npx --yes github:0sumTX/draft-preview#test/runtime-compat compat
-```
-
-Get file and line hints for upgrade scripts, CLI version pins and RPC version limits, plus sBPF versions for local builds. After download, the check stays local. It needs no wallet, build or validator. [See coverage and limits](GUIDE.md#check-a-checkout).
-
-**No project handy?** Compare the recorded outcomes from six local upgrades anywhere.
+Run this from the root of a Solana Git repo with Node.js 20 or later.
 
 ```sh
-npx --yes github:0sumTX/draft-preview#test/runtime-compat compat --demo
+npx --yes github:0sumTX/draft-preview compat
 ```
 
-This test branch also [compares a proposed release command with a reference](GUIDE.md#compare-release-commands). A regression in one workflow stays visible even when another is fixed.
+Draft points to deploy commands, CLI versions and transaction readers worth checking. If you have a local build, it reads the sBPF version too. Your files stay local. No wallet, build or validator required.
 
-**Live previews for Solana pull requests**
+**Found a deploy step?** Run `solana --version` in that job. The version you have locally can differ from the one that ships your program. [See what the scan covers](GUIDE.md#check-a-checkout).
 
-Draft deploys your program to devnet and posts a link in the pull request. Reviewers can try it without a local build.
+## Same upgrade. Different CLI.
 
-**0 SOL. No wallet. No secrets to configure.**
+With `ExtendProgram` disabled on a local validator, Solana CLI **4.4.2 left the old build in place**. CLI **4.5.2 installed the upgrade**. Draft checked the bytes after each attempt.
 
-[See the preview comment on rat-sdk →](https://github.com/fwmu/rat-sdk/pull/1#issuecomment-8028001628)
+See the recorded results anywhere, even outside a repo.
 
-**Same program, same `solana program deploy`. With `ExtendProgram` disabled, CLI 4.4.2 leaves the old build in place. 4.5.2 installs the new one.**
+```sh
+npx --yes github:0sumTX/draft-preview compat --demo
+```
 
-[See all six local runs and the one-flag control →](examples/hello/) · [Rehearse your own release command](GUIDE.md#rehearse-a-solana-rule-change)
-
-**45 checks passed. A successful Solana write could still show up as `ABORTED`.**
-
-[Replay the one-byte mismatch Chainlink fixed →](examples/chainlink/) · [Check your own reader IDL](GUIDE.md#compare-anchor-event-layouts)
+[See all six runs](examples/hello/) · [Rehearse your own upgrade](GUIDE.md#rehearse-a-solana-rule-change) · [Compare two release commands](GUIDE.md#compare-release-commands)
 
 <a name="quick-start-copy-into-githubworkflowsdraft-previewyml"></a>
 
 ## Add Draft
 
-Run this in your repo with Node.js 20 or later.
+Give reviewers a link to try your program on devnet. No wallet, SOL or repository secrets required.
 
 ```sh
 npx github:0sumTX/draft-preview init
 ```
 
-Commit the workflow, then open a pull request from a branch in the same repo. Push a fix and the active preview updates at the same address.
+Commit the workflow and open a pull request from the same repo. Push a fix and Draft updates the preview at the same address.
 
-**The preview and compiled program are public**, even if your repo is private. For public repositories, the Action sends the repository ID, PR number and commit SHA to 0tx.io for [project analytics](GUIDE.md#project-analytics).
+**The preview and compiled program are public**, even for private repos. For public repos, Draft sends the repository ID, PR number and commit SHA to 0tx.io for [project analytics](GUIDE.md#project-analytics).
 
 <a name="custom-workflow"></a><a name="anchor-programs"></a>
 
-[View the workflow](https://github.com/0sumTX/draft-preview/blob/v1/draft-preview.yml) · [Custom workflows](https://github.com/0sumTX/draft-preview/blob/main/GUIDE.md#custom-workflow)
+[See a PR review](https://github.com/fwmu/rat-sdk/pull/1#issuecomment-8028001628) · [View the workflow](draft-preview.yml) · [Custom workflows](https://github.com/0sumTX/draft-preview/blob/main/GUIDE.md#custom-workflow)
 
 ## Add your own checks
 
-**Which upgrade paths break when Solana changes?** [Run your release commands under both local rules](GUIDE.md#check-several-upgrade-paths) and see which ones installed the exact larger build. A separate extension can fail while a direct upgrade succeeds. [See the measured comparison](examples/hello/) and [rerun it in CI](.github/workflows/ci.yml). Opt in with `runtime` on v1.12.0 or later.
-
-**All tests passed. Did a test disappear?** Draft [flags missing test names](GUIDE.md#when-a-test-disappears) on the first PR push. On later pushes it can also flag a successful withdrawal that dropped out of the Surfpool run, even if the rejection test still passes.
-
-Already test on Surfpool? Set [`surfpool-test`](GUIDE.md#run-existing-tests-on-surfpool) to your local test command. Draft runs it against the PR build before uploading to devnet. The review counts successful and rejected calls and shows peak compute units for each group. If Draft sees only rejections or no calls to the PR program, verification stays incomplete even when the tests pass.
-
-**Why did this swap cost 321 more CU?** In our test, Draft spotted three extra log lines worth an estimated 300 CU. [Compute diagnosis](GUIDE.md#compute-diagnosis) runs automatically with Surfpool and compares matching calls across pushes.
-
-**Ten swaps passed. Same payout. Same CU.** One shared account changed from read-only to writable. All 45 swap pairs now [request conflicting access](GUIDE.md#account-conflicts). Draft points to the account to review.
-
-**Five tests passed. The trader still paid the fee twice.**
-
-In our demo, a custom check replayed a swap before deployment. The trader received 990 USDT instead of 995. After the fix, the same check confirmed the full payout.
+| What do you need to know? | What Draft can show |
+| --- | --- |
+| Did this change break the upgrade? | [Compare the old and new commands](GUIDE.md#compare-release-commands) on the same builds. Use `--fail-on-regression` to block a new failure. |
+| Will the reader decode this event? | [Replay the one-byte mismatch Chainlink fixed](examples/chainlink/) or [check your own reader](GUIDE.md#compare-anchor-event-layouts). |
+| Did a passing test disappear? | [Find missing test names](GUIDE.md#when-a-test-disappears) and successful calls that dropped out of a Surfpool run. |
+| Did the tests exercise the PR build? | [Run your Surfpool tests](GUIDE.md#run-existing-tests-on-surfpool) before deployment. Draft counts successful and rejected calls. Verification stays incomplete if none succeed. |
+| Why did the same swap cost 321 more CU? | In our example, [three extra log lines](GUIDE.md#compute-diagnosis) accounted for an estimated 300 CU. |
+| Can these swaps still run in parallel? | A single account became writable. [All 45 pairs](GUIDE.md#account-conflicts) now compete for it. |
 
 <a name="custom-toolchains-and-verifiers-crust-mollusk-python-lean"></a>
 
-[See the failing check and the fix →](https://github.com/0sumTX/draft-preview-demo/pull/7#issuecomment-8009121220)
+**Five tests passed. The trader still paid the fee twice.** In our [swap demo](https://github.com/0sumTX/draft-preview-demo/pull/7#issuecomment-8009121220), a custom check caught a duplicate fee. After the fix the trader received 995 USDT instead of 990.
 
 ## How previews work
 

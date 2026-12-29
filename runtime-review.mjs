@@ -145,7 +145,7 @@ export function runtimeReview(raw) {
       (named ? subject : "Upgrade command") + " failed under both rules" : subject + " failed under the observed " + target?.cluster + " rule",
     incomplete: "Upgrade comparison incomplete" + (named ? " · " + subject : ""),
   }[observed];
-  if (blocked) headline = regression.text + " · blocked by local regression policy";
+  if (blocked) headline = regression.text + " · Blocked by the --fail-on-regression policy";
   else if (regression && observed === "changed") headline = "Advisory · " + regression.text;
   else if (regression) headline = "New regression · " + headline;
   else if (observed === "passed" && changes.some(c => c.kind === "fixed")) headline = "Fixed · " + headline;

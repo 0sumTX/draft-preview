@@ -1,45 +1,72 @@
 # Draft setup and reference
 
-[Draft](https://github.com/0sumTX/draft-preview) deploys Solana programs to devnet from GitHub pull requests.
+Check your release scripts, rehearse a Solana upgrade or add a live devnet preview to a pull request.
 
-[Custom workflow](#custom-workflow) · [Anchor](#anchor-programs) · [Custom checks](#custom-toolchains-and-verifiers-crust-mollusk-python-lean) · [Preview limits](#how-long-previews-last) · [Inputs](#inputs) · [Outputs](#outputs)
+[Check a repo](#check-a-checkout) · [Compare upgrades](#compare-release-commands) · [Install the workflow](#install-the-workflow) · [Custom workflow](#custom-workflow) · [Anchor](#anchor-programs) · [Custom checks](#custom-toolchains-and-verifiers-crust-mollusk-python-lean) · [Preview limits](#how-long-previews-last) · [Inputs](#inputs) · [Outputs](#outputs)
 
-## Check a checkout
+<a name="check-a-checkout"></a>
 
-**Test branch.** From the project root run `npx --yes github:0sumTX/draft-preview#test/runtime-compat compat` with Node 20+ and Git. For a quick example anywhere, append `--demo`. The example uses [recorded Ubuntu results](https://github.com/0sumTX/draft-preview/actions/runs/52610443317) and recomputes comparisons without inspecting the checkout. The released v1.12.0 CLI has neither of these new options.
+## Check your release scripts
 
-After installation the check reads local files. It never builds, executes project scripts, uploads files, connects to a cluster or changes the checkout. An initial `npx` download requires network access. A zero exit means the review ran. Misuse or a failed Git listing exits 2.
+From the root of your Git repo, run the following with Node.js 20 or later.
 
-| Observation | What to check next |
+```sh
+npx --yes github:0sumTX/draft-preview compat
+```
+
+The download needs network access. The scan stays local. Draft reads source files and build headers without running your scripts, uploading files, connecting to a cluster or changing the checkout. Exit 0 means the scan ran. Invalid arguments or a failed Git listing return 2.
+
+| What Draft found | What to do next |
 | --- | --- |
-| Literal `solana program extend` or literal CLI version pins in shell, YAML, Makefile or Anchor.toml | Check the actual release job. [4.3.2](https://github.com/anza-xyz/agave/blob/v4.3.2/cli/src/program.rs#L2844-L2854) and [4.4.2](https://github.com/anza-xyz/agave/blob/v4.4.2/cli/src/program.rs#L2844-L2854) can extend on growth. Other versions need their own evidence. Check [automatic resizing and removal](https://solana.com/upgrades/simpler-program-deploys) separately and rehearse the actual command with a larger build. |
-| Literal `maxSupportedTransactionVersion` of 0 or 1 in JavaScript or TypeScript | Check whether this code can receive [v2 transactions](https://solana.com/upgrades/post-quantum-transaction-signing). Replay a v2 block or transaction with the real reader. Raising the limit alone cannot prove decoding. |
-| Solana ELF header in `target/deploy/*.so` | Check the reported sBPF version against the release build. Draft accepts v3+ for uploads. A header cannot establish that a program loads or works. |
+| `solana program extend` | If `ExtendProgram` is disabled, this step can fail before the new build is installed. Check [automatic resizing and removal](https://solana.com/upgrades/simpler-program-deploys) separately. |
+| `solana program deploy` or a CLI version | Run `solana --version` inside the release job. Rehearse that exact command with a larger build. |
+| `maxSupportedTransactionVersion` set to 0 or 1 in JS or TypeScript | If this reader will receive [v2 transactions](https://solana.com/upgrades/post-quantum-transaction-signing), replay a v2 response through it. Raising the limit alone cannot prove decoding. |
+| A program in `target/deploy/*.so` | Confirm the release build uses sBPF v3 or later for Draft uploads. A header alone cannot establish that the program runs. |
 
-Source hints are line-based. Templates, strings, comments, wrappers, unused files and computed values can mislead them. No matches give no assurance. The review reads Git-tracked and non-ignored untracked files below the current directory, plus local build headers even if ignored by Git. It skips links, oversized or unreadable files and reports partial coverage. Limits include 3,000 source files, 512 KiB per source, 24 MiB combined source and eight displayed results per section. Inspect narrower directories if necessary.
+**No matches?** Confirm which CLI ships the release. A source scan leaves runtime compatibility open. [Rehearse your upgrade](#rehearse-a-solana-rule-change) to see which bytes get installed.
+
+### See a recorded upgrade
+
+```sh
+npx --yes github:0sumTX/draft-preview compat --demo
+```
+
+This displays [six recorded local runs](examples/hello/) without reading your repo. With automatic resizing enabled and `ExtendProgram` disabled, the default deploy on CLI 4.4.2 left the original build in place. Using `--no-auto-extend` on 4.4.2 or switching to 4.5.2 installed the larger build. [Anza changed the CLI](https://github.com/anza-xyz/agave/pull/15899) to skip the extra extension when automatic resizing is active. [A separate comparison](https://github.com/0sumTX/draft-preview/actions/runs/52618004898) reproduced the default failure on 4.3.2.
+
+### What the scan covers
+
+Draft recognizes literal commands in shell scripts, YAML and Makefiles, including common global options before or after `program`. Examples include `-u mainnet`, `-um`, `--url "$RPC"` and `--url=https://example.invalid`. A backslash continuation points to the first line. The report omits option values. Version hints include literal Solana and Agave settings, Anchor.toml and versioned installer commands.
+
+The scan reads tracked and non-ignored untracked files below the current directory. It also checks local program headers even if Git ignores them. Draft marks partial coverage when it skips files, including links and oversized or unreadable files. It checks up to 3,000 source files, 512 KiB each and 24 MiB total, and shows up to eight results per section. Run from a narrower directory for more detail.
+
+Templates, comments and unused files can produce misleading matches. Wrappers and commands assembled at runtime can hide a step.
 
 ## Compare release commands
 
-**Test branch.** On an isolated runner with Agave 4.5.2 and two builds, use the [local validator inputs](#rehearse-a-solana-rule-change) in both trusted scripts.
+**Did your change break the upgrade, or did it already fail?** Supply the old and new commands. Draft runs each with the same two builds on fresh local validators, first with `ExtendProgram` allowed and then disabled.
+
+Use an isolated runner with Agave 4.5.2. Both trusted scripts must use [Draft’s temporary validator and authority](#rehearse-a-solana-rule-change).
 
 ```sh
-npx --yes github:0sumTX/draft-preview#test/runtime-compat runtime old.so larger.so \
+npx --yes github:0sumTX/draft-preview runtime old.so larger.so \
   --base 'bash ci/previous-upgrade.sh' --test 'bash ci/upgrade.sh' --fail-on-regression
 ```
 
-Draft compares supplied commands against identical builds for each local rule. It does not infer which Git revision introduced a change. Omit the flag to retain the default advisory behavior. With no reference the review makes no regression claim.
+Draft compares the commands you provide. It does not check out another Git revision. Without a reference, Draft reports the outcome without attributing a regression.
 
-| Reference → proposed under one rule | Result |
+| Result under the same rule | Meaning |
 | --- | --- |
-| Installed successfully → failed command | New regression |
-| Both commands failed | Existing failure. The cause may differ. Losing the installed candidate and leaving the original is a regression even if both exited nonzero. |
-| Failed command → installed successfully | Fixed for this command and rule |
-| Both installed successfully | Unchanged |
-| Missing command, interruption or unverified success | Inconclusive |
+| New regression | The old command installed the upgrade and the new command failed. Losing a previously installed candidate also counts when both commands exit nonzero and the new command leaves the original in place. |
+| Existing failure | Both commands failed. The cause can differ. |
+| Fixed | The old command failed and the new one installed the upgrade. |
+| Unchanged | Both commands installed the upgrade successfully. |
+| Comparison incomplete | A command was missing, was interrupted or exited successfully without a verified install. |
 
-Inspect exits and bytes separately. A failing command can still install the build. JSON reports expose `runtime.comparisons` with `workflow` (null for an unnamed command), `allowed` and `disabled`. Values are `regression`, `existing`, `fixed`, `unchanged` or `inconclusive`.
+Check both the exit code and the installed bytes. A command can fail after installing the build. JSON reports expose `runtime.comparisons` with `workflow` (null for an unnamed command), `allowed` and `disabled`. Values are `regression`, `existing`, `fixed`, `unchanged` or `inconclusive`.
 
-`--fail-on-regression` requires a reference for every workflow. Any new local regression sets the report to failed and exits 1, even when the rule is inactive or activation is unchecked. This is an opt-in CI policy. Existing failures under an observed active rule or both local rules still fail. Incomplete command evidence still exits 2 unless a failure blocks. For the Action use `0sumTX/draft-preview@test/runtime-compat` and add the flag and references to the runtime command in `verify-cmd`.
+**To block new regressions**, pass `--fail-on-regression` and a `--base` for each workflow. A new local regression exits 1 even if the rule is inactive or activation is unchecked. Without the flag, a failure limited to an unobserved rule can remain advisory. Failures under both rules or the observed active rule still fail. Incomplete command evidence exits 2 unless a failure takes precedence.
+
+For GitHub Actions, use `0sumTX/draft-preview@v1.13.0` and put the same flags in the `runtime` command in `verify-cmd`.
 
 ## Install the workflow
 
@@ -177,7 +204,7 @@ The job summary shows the first difference, the number of reader events compared
 
 [See the pinned Ubuntu job](.github/workflows/ci.yml) for a complete run with two builds of the bundled Hello program. The default preview workflow skips this check.
 
-**Opt-in from v1.12.0.** Will the team's deployment command still install a larger build when Solana disables `ExtendProgram`? Draft runs the same upgrade with [SIMD-0685](https://solana.com/upgrades/simpler-program-deploys) off and on. Add a reference command to compare two deployment tools. Both use the same pair of program binaries. You supply the commands and their provenance. Draft does not check out another revision.
+Will your release command still install a larger build with `ExtendProgram` disabled? Draft runs the same upgrade with [SIMD-0685](https://solana.com/upgrades/simpler-program-deploys) off and on. Add a reference command to compare two deployment tools. Both use the same pair of program binaries. You supply the commands and their provenance. Draft does not check out another revision.
 
 Use Node 20+, Bash, `solana-keygen` and `solana-test-validator` from Agave 4.5.2 on an isolated runner. This example also uses the matching `solana` CLI. Run from a checkout containing this Action and your two builds.
 
@@ -238,7 +265,7 @@ If you require positive evidence in CI, check that the Action output `verify-sta
 **PR review.** Use a trusted same-repo job after checkout with Agave already on `PATH`. The existing [report contract](#structured-report-contract-0txdraftreportv1) puts the result in the Draft review. Use a fresh report filename inside the workspace. Use `comment: false` for a job summary only. The standalone CLI also writes a GitHub step summary when no report path is set.
 
 ```yaml
-- uses: 0sumTX/draft-preview@v1.12.0
+- uses: 0sumTX/draft-preview@v1.13.0
   with:
     mode: verify
     so-path: larger.so

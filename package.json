@@ -1,7 +1,7 @@
 {
   "name": "draft-preview",
-  "version": "1.12.0",
-  "description": "Live previews for Solana pull requests. Deploy to devnet, verify the build and run your own checks with Draft.",
+  "version": "1.13.0",
+  "description": "Check Solana release scripts, rehearse upgrades locally and share live devnet previews on pull requests.",
   "type": "module",
   "license": "MIT",
   "bin": {

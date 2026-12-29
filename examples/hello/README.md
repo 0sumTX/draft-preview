@@ -1,6 +1,6 @@
-# Same program, same deploy command. Does the CLI version matter?
+# Same Solana upgrade. Different CLI.
 
-With `ExtendProgram` disabled, **Solana CLI 4.4.2 leaves the old build installed**. CLI 4.5.2 installs the larger one. Draft checks the program bytes after every attempt.
+With `ExtendProgram` disabled on a local validator, **CLI 4.4.2 left the old build in place**. CLI 4.5.2 installed the upgrade. Draft read back the program bytes after each attempt.
 
 | `solana program deploy` | `ExtendProgram` allowed | `ExtendProgram` disabled |
 | --- | --- | --- |
@@ -8,9 +8,13 @@ With `ExtendProgram` disabled, **Solana CLI 4.4.2 leaves the old build installed
 | 4.4.2 with `--no-auto-extend` | ✅ Larger build | ✅ Larger build |
 | 4.5.2 | ✅ Larger build | ✅ Larger build |
 
-**What to change** · Check the CLI pinned in your release job. [Agave changed how deploy handles growth](https://github.com/anza-xyz/agave/pull/15899). Try the newer client with your actual upgrade. The middle row isolates the older client's extension step. Skipping that step relies on automatic resizing.
+**Why the result changed** · [Anza changed the CLI](https://github.com/anza-xyz/agave/pull/15899) to skip the separate extension when automatic resizing is active. The middle row tests that one change on the older CLI.
 
-**Scope** · Six fresh local Agave 4.5.2 validators, automatic resizing (SIMD-0433) active throughout, 5 local SOL per attempt. Only removal of `ExtendProgram` (SIMD-0685) changes between columns. Cluster activation and application behavior are unchecked.
+**What we tested** · The same two builds of a [Hello test program](src/lib.rs). We enlarged its embedded table to 300,000 bytes to force the program to grow from 15,960 to 315,944 bytes. Draft compared the installed bytes with both builds.
+
+**Try it** · Run `solana --version` in the job that ships your program. Confirm automatic resizing is active on your target cluster before relying on it. [Rehearse your own upgrade](../../GUIDE.md#rehearse-a-solana-rule-change) and test the application afterward.
+
+**Scope** · Six fresh local Agave 4.5.2 validators, each with automatic resizing (SIMD-0433) enabled and 5 local SOL. Only `ExtendProgram` removal (SIMD-0685) changed between columns. These runs leave cluster activation and application behavior unchecked.
 
 [Compare the commands](compare-cli.sh) · [Inspect the assertions](../../.github/workflows/ci.yml) · [Test your own release job](../../GUIDE.md#check-several-upgrade-paths)
 

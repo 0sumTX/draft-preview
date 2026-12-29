@@ -1,12 +1,13 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
 const cli = fileURLToPath(new URL("./cli.mjs",import.meta.url));
+const check = "npx --yes github:0sumTX/draft-preview compat";
 function fixture(t) {
   const cwd = mkdtempSync(join(tmpdir(),"draft-compat-"));
   t.after(()=>rmSync(cwd,{recursive:true,force:true}));
@@ -14,6 +15,28 @@ function fixture(t) {
   const write = (name,contents) => writeFileSync(join(cwd,name),contents);
   return {cwd,run,write,init:()=>execFileSync("git",["init","-q"],{cwd})};
 }
+
+test("the docs, help and first run agree on the public commands",t=>{
+  for (const file of ["README.md","GUIDE.md","SKILL.md","compat.mjs","cli.mjs"]) {
+    const text = readFileSync(new URL(file,import.meta.url),"utf8");
+    assert.doesNotMatch(text,/(?:#|@)test\/runtime-|test branch/i,file);
+    if (file.endsWith(".md")) assert.ok(text.includes(check),file);
+  }
+  const {init,run}=fixture(t);
+  const help=run("--help");
+  assert.equal(help.status,0);
+  assert.ok(help.stdout.includes(check));
+  assert.ok(help.stdout.includes(check+" --demo"));
+  const demo=run("--demo");
+  assert.ok(demo.stdout.trimEnd().endsWith(check));
+  assert.match(demo.stdout,/test program/i);
+  assert.match(demo.stdout,/ExtendProgram allowed.*disabled/i);
+  const outside=run();
+  assert.equal(outside.status,2);
+  assert.ok(outside.stderr.includes(check+" --demo"));
+  init();
+  assert.ok(run().stdout.trimEnd().endsWith(check+" --demo"));
+});
 
 test("a fresh checkout gets actionable file and line evidence without executing release scripts", t=>{
   const {init,write,run,cwd}=fixture(t);
@@ -25,7 +48,7 @@ test("a fresh checkout gets actionable file and line evidence without executing 
   const {status,stdout,stderr}=run();
   assert.equal(status,0,stderr);
   assert.match(stdout,/release\.yml:2.*4\.4\.2/);
-  assert.match(stdout,/release\.sh:3.*solana program extend\nIf ExtendProgram is disabled, this step can fail before the new build is installed\./);
+  assert.match(stdout,/release\.sh:3.*solana program extend\n  If ExtendProgram is disabled, this step can fail before the new build is installed\./);
   assert.match(stdout,/reader\.ts:2.*[vV]1/);
   assert.match(stdout,/v2/);
   assert.match(stdout,/rehearse/i);
@@ -48,6 +71,96 @@ test("the control skips comments, ignored files, links, unrelated versions and r
   assert.equal(status,0);
   assert.match(stdout,/No matching risk patterns/);
   assert.doesNotMatch(stdout,/solana program extend|If ExtendProgram is disabled|reader.ts:|compatible|passed|all clear/i);
+});
+
+test("Solana global options keep the command location and never print argument values",t=>{
+  const {init,write,run}=fixture(t);
+  init();
+  write("release.sh",[
+    'solana -u mainnet program extend "$ID" 10000',
+    'solana --url mainnet-beta program extend "$ID" 10000',
+    'solana -v --url="https://private.invalid" -k "private path" program extend "$ID" 10000',
+    'solana -C private.yml program --commitment finalized extend "$ID" 10000',
+    'solana --url "$RPC" \\',
+    '  program extend "$ID" 10000',
+  ].join("\n"));
+  write("release.yml",'- run: solana --url ${{ secrets.PRIVATE_RPC }} program extend $ID 10000');
+  write("Makefile","\t@solana -u=devnet program extend $(ID) 10000");
+  const {status,stdout}=run();
+  assert.equal(status,0);
+  for(const at of ["release.sh:1","release.sh:2","release.sh:3","release.sh:4","release.sh:5","release.yml:1","Makefile:1"]) {
+    assert.ok(stdout.includes(at+" · solana program extend"),at);
+  }
+  assert.equal(stdout.match(/If ExtendProgram is disabled/g)?.length,1);
+  assert.doesNotMatch(stdout,/private|mainnet|\$RPC|No matching/i);
+});
+
+test("compact cluster flags and full RPC URLs are recognized without echoing endpoints",t=>{
+  const {init,write,run}=fixture(t);
+  init();
+  const options = ["-um","-u https://private.invalid/rpc?key=hidden_value","-uhttps://private.invalid",
+    '--url="https://private.invalid/?a=1&b=2"', "--url https://private.invalid", "-kprivate.json -Cprivate.yml -u m"];
+  write("deploy.sh",options.map(flags=>"solana "+flags+" program extend $ID 50000").join("\n"));
+  const {stdout}=run();
+  for (let i=1;i<=options.length;i++) assert.ok(stdout.includes("deploy.sh:"+i+" · solana program extend"));
+  assert.doesNotMatch(stdout,/private|hidden_value|\$ID|50000/i);
+});
+
+test("an ordinary deploy points to the release job without implying a failure or a particular CLI",t=>{
+  const {init,write,run}=fixture(t);
+  init();
+  write("release.yml",'- run: solana --url="$RPC" program deploy app.so --no-auto-extend');
+  const {stdout}=run();
+  assert.match(stdout,/release\.yml:1 · solana program deploy/);
+  assert.match(stdout,/solana --version.*release job/);
+  assert.match(stdout,/No matching risk patterns.*Runtime compatibility remains untested/);
+  assert.doesNotMatch(stdout,/If ExtendProgram is disabled|4\.4\.2|app\.so|\$RPC/);
+});
+
+test("unrelated commands and comments stay quiet and a no-match review offers a runnable example",t=>{
+  const {init,write,run}=fixture(t);
+  init();
+  write("release.sh",[
+    "# solana -u mainnet program extend",
+    "echo solana --url devnet program extend",
+    "solana --url devnet balance # program extend",
+    "solana --url devnet && echo program extend",
+    "solana --url devnet program extended",
+    "solana --help program extend",
+    "solana -um program extend --help",
+    "solana program deploy -h",
+    "solana -u program extend",
+    "solana --url 'program extend' config get",
+    "solana program show",
+  ].join("\n"));
+  const {status,stdout}=run();
+  assert.equal(status,0);
+  assert.match(stdout,/^Draft by 0tx · Local compatibility review/);
+  assert.doesNotMatch(stdout,/release\.sh|Program upgrades|If ExtendProgram is disabled/);
+  assert.match(stdout,/No matching risk patterns.*Runtime compatibility remains untested/);
+  assert.match(stdout,/solana --version.*release job/);
+  assert.match(stdout,/recorded.*\n\s*npx --yes .* compat --demo/i);
+});
+
+test("a checkout without supported files distinguishes zero coverage from no matches",t=>{
+  const {init,run}=fixture(t);
+  init();
+  const {stdout}=run();
+  assert.match(stdout,/No supported files checked.*project root/);
+  assert.doesNotMatch(stdout,/No matching risk patterns/);
+  assert.match(stdout,/npx --yes .* compat --demo/);
+});
+
+test("recognize common CLI pin names and installer commands without extrapolating from tested versions",t=>{
+  const {init,write,run}=fixture(t);
+  init();
+  write("job.yml","agave-version: v4.4.2\nsolana-cli-version: '4.4.2'\nversion: 4.3.2");
+  write("release.sh","export SOLANA_CLI_VERSION=4.4.2\nagave-install init v4.3.2\nsolana-install init 4.4.1\n# agave-install init 4.4.2");
+  const {stdout}=run();
+  assert.match(stdout,/job\.yml:1.*CLI 4\.4\.2 pin · 3 locations\n  .*local test.*default deploy\s+left the original/);
+  assert.match(stdout,/release\.sh:2.*CLI 4\.3\.2 pin\n  .*local test.*default deploy\s+left the original/);
+  assert.match(stdout,/release\.sh:3.*CLI 4\.4\.1 pin\n  .*Untested/);
+  assert.doesNotMatch(stdout,/job\.yml:3|release\.sh:4|If ExtendProgram is disabled/);
 });
 
 test("local ELF headers are useful even when target is ignored and a bad build is never marked ready",t=>{
@@ -74,6 +187,7 @@ test("a recorded demo works outside Git and never claims to have tested this che
   const {run}=fixture(t);
   const {stdout,status}=run("--demo");
   assert.equal(status,0);
+  assert.match(stdout,/^Draft by 0tx · Recorded demo/);
   assert.match(stdout,/recorded/i);
   assert.match(stdout,/4\.4\.2.*original remains/i);
   assert.match(stdout,/4\.5\.2.*[Ii]nstalled/);
@@ -99,6 +213,6 @@ test("configuration pins stay useful without assuming an untested CLI has the sa
   assert.match(stdout,/4\.3\.2.*3 locations/);
   assert.match(stdout,/Anchor.toml:2/);
   assert.match(stdout,/ci.yaml:1/);
-  assert.match(stdout,/3\.1\.14.*untested/i);
+  assert.match(stdout,/3\.1\.14 pin\n  .*untested/i);
   assert.doesNotMatch(stdout,/No matching risk|upgrade failed|confirmed regression/i);
 });
