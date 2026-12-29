@@ -10,7 +10,7 @@ Run this from the root of a Solana Git repo with Node.js 20 or later.
 npx 0tx preflight
 ```
 
-Draft points to deploy commands, CLI versions and transaction readers worth checking. If you have a local build, it reads the sBPF version too. Your files stay local. No wallet, build or validator required.
+Draft flags deploy commands, CLI versions, fixed rent estimates, v0 transaction builders and RPC version limits. If you have a local build, it reads the sBPF version too. Your files stay local. No wallet, build or validator required.
 
 **Found a deploy step?** Run `solana --version` in that job. The version you have locally can differ from the one that ships your program. [See what the scan covers](GUIDE.md#check-a-checkout).
 

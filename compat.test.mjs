@@ -118,6 +118,94 @@ test("reader hints skip quoted examples and trailing comments but keep real opti
   assert.match(stdout,/examples\.ts:5 · RPC limit v1/);
 });
 
+test("fixed rent rates retain their units and point to a cluster quote, not a replacement constant",t=>{
+  const {init,write,run}=fixture(t);
+  init();
+  write("reserve.ts",[
+    "const RENT_LAMPORTS_PER_BYTE = 6960n;",
+    "const LAMPORTS_PER_BYTE_YEAR = 3_480n;",
+    "const currentRentPerByte: number = 2575; // private_example",
+    "const rent = (size + 128) * 6_960n;",
+    "const rentPerByte = BigInt(6_333);",
+  ].join("\n"));
+  write("quote.rs","pub const LAMPORTS_PER_BYTE: u64 = 5_080;");
+  const {stdout,status}=run();
+  assert.equal(status,0);
+  assert.match(stdout,/SIMD-0437/);
+  assert.match(stdout,/reserve\.ts:1 · 6,960 lamports per byte/);
+  assert.match(stdout,/reserve\.ts:2 · 3,480 lamports per byte per year/);
+  assert.match(stdout,/reserve\.ts:3 · 2,575 lamports per byte/);
+  assert.match(stdout,/reserve\.ts:4 · 6,960 lamports per byte/);
+  assert.match(stdout,/reserve\.ts:5 · 6,333 lamports per byte/);
+  assert.match(stdout,/quote\.rs:1 · 5,080 lamports per byte/);
+  assert.match(stdout,/getMinimumBalanceForRentExemption/);
+  assert.doesNotMatch(stdout,/private_example|No matching|overcharged|SIMD-0741/i);
+});
+
+test("rent math recognizes either factor order and ignores unrelated byte counts",t=>{
+  const {init,write,run}=fixture(t);
+  init();
+  write("rent.rs",[
+    "let min_rent = 6_960u64 * (128 + space);",
+    "let current = (space + 128) * 2000;",
+    "let payment_per_byte = 6960;",
+    "let rent = (space - 128) * 6960;",
+    "let rent = (space + 128) * price;",
+    "let rent = rpc.minimum_balance_for_rent_exemption(128) * 1000;",
+  ].join("\n"));
+  const {stdout}=run();
+  assert.match(stdout,/rent\.rs:1 · 6,960 lamports per byte/);
+  assert.doesNotMatch(stdout,/rent\.rs:[2-6]/);
+});
+
+test("v0 construction is a proposal advisory for Kit, web3.js and Rust with no activation claim",t=>{
+  const {init,write,run}=fixture(t);
+  init();
+  write("send.ts",[
+    "const tx = createTransactionMessage({ version: 0 });",
+    "const other = kit.createTransactionMessage(",
+    "  { 'version': 0, }",
+    ");",
+    "message.compileToV0Message([private_table]);",
+    "web3.MessageV0.compile(opts);",
+    "createTransactionMessage({version: 0 as const});",
+  ].join("\n"));
+  write("send.rs","let m = solana_message::v0::Message::try_compile(&payer, ixs, tables, hash)?;\nMessageV0::try_compile(x);");
+  const {stdout,status}=run();
+  assert.equal(status,0);
+  assert.match(stdout,/v0.*[Pp]roposed.*SIMD-0741/);
+  for(const at of ["send.ts:1","send.ts:2","send.ts:5","send.ts:6","send.ts:7","send.rs:1","send.rs:2"]) assert.ok(stdout.includes(at+" · "),at);
+  assert.match(stdout,/v1/);
+  assert.match(stdout,/historical v0/i);
+  assert.doesNotMatch(stdout,/private_table|No matching|SIMD-0385|SIMD-0437|activation confirmed|will fail/i);
+});
+
+test("dynamic rent, unrelated constants, historical decoding and non-v0 sends stay quiet",t=>{
+  const {init,write,run}=fixture(t);
+  init();
+  write("safe.ts",[
+    "const rent = await rpc.getMinimumBalanceForRentExemption(6960);",
+    "const RENT_LAMPORTS_PER_BYTE = config.rate;",
+    "const port = 6960; const count = 2575; const limit = 3480;",
+    "const price = 6960 * qty; const order = { version: 0 };",
+    "createTransactionMessage({version: 1}); createTransactionMessage({version: 'legacy'});",
+    "createTransactionMessage({version: 0 + n});",
+    "VersionedTransaction.deserialize(raw);",
+    "const example = 'createTransactionMessage({version: 0})';",
+    "const text = 'const RENT_PER_BYTE = 6960;';",
+    "// message.compileToV0Message();",
+    "/* ignored",
+    "const RENT_LAMPORTS_PER_BYTE = 6960n;",
+    "*/",
+  ].join("\n"));
+  write("safe.rs","let rent = Rent::get()?.minimum_balance(6960);\nmatch tx { VersionedMessage::V0(m) => read(m), _ => () }");
+  assert.match(run().stdout,/No matching risk patterns/);
+  write("history.js","rpc.getTransaction(sig, {maxSupportedTransactionVersion: 0});");
+  const {stdout}=run();
+  assert.match(stdout,/SIMD-0385/);
+  assert.doesNotMatch(stdout,/SIMD-0437|SIMD-0741/);
+});
+
 test("the control skips comments, ignored files, links, unrelated versions and runtime expressions",t=>{
   const {init,write,run,cwd}=fixture(t);
   init();

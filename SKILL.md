@@ -7,6 +7,8 @@ description: Review Solana release scripts, compare local upgrades and create li
 
 **Check a release.** Run `npx 0tx preflight` from the project root. Report the file and line, what could fail and the next check. Verify the CLI with `solana --version` in the release job. A scan cannot confirm a runtime failure or clear a release. Note any skipped files. Use `npx 0tx preflight --demo` only for recorded results.
 
+**Check rent and transaction builders.** Compare fixed rent estimates with `getMinimumBalanceForRentExemption` for the same data length on the target cluster (SIMD-0437). Preserve any intended margin. Report v0 construction as an advisory about proposed removal (SIMD-0741). Test a v1 equivalent with addresses inlined and preserve historical v0 decoding. The scan verifies neither submission nor activation.
+
 **Check transaction readers.** A v0 RPC limit can reject v1 reads with `-32015` (SIMD-0385). Test a limit of 1 with both versions. Treat v1 limits as a separate v2 readiness check (SIMD-0759). A source match alone cannot establish a failed transaction or a decoder failure.
 
 **Compare upgrades.** Use [runtime with a reference](GUIDE.md#compare-release-commands) to distinguish new regressions, existing failures and fixes. Run trusted commands on an isolated local validator. Check the installed bytes even if the command failed. Use `--fail-on-regression` with `--base` for each workflow to block new local regressions regardless of activation.

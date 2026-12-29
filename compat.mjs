@@ -69,28 +69,68 @@ function programCommand(line) {
   return command.match(/^(extend|deploy)(?=\s|$|[;&|])/)?.[1];
 }
 
+// Keep physical lines for diagnostics. Ignore comments and quoted examples, but
+// preserve literal property names in JS options such as { "version": 0 }.
+function inspectCode(file,source,add) {
+  if (!/rent|lamports|transactionmessage|compileToV0Message|MessageV0|v0::Message|maxSupportedTransactionVersion/i.test(source)) return;
+  const rust = file.endsWith(".rs");
+  const ignored = /\/\/[^\n]*|\/\*[\s\S]*?(?:\*\/|$)|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|`(?:\\.|[^`\\\n])*`/g;
+  const code = source.replace(ignored, token=>{
+    if (token[0] === "/") return token.replace(/[^\n]/g," ");
+    const key = token.slice(1,-1);
+    return key === "version" || key === "maxSupportedTransactionVersion" ? key : '""';
+  });
+  // Count lines once per pattern, even when a call spans multiple lines.
+  function find(pattern,report) {
+    let offset = 0, line = 1;
+    for (const match of code.matchAll(pattern)) {
+      while (offset < match.index) if (code[offset++] === "\n") line++;
+      report(file + ":" + line,match);
+    }
+  }
+
+  if (!rust) {
+    find(/(?:^|[{,])[ \t]*maxSupportedTransactionVersion\s*:\s*([01])[ \t]*(?=[,}]|$)/gm,(at,[,cap])=>{
+      add(cap === "0" ? "v0Readers" : "v1Readers",at + " · RPC limit v" + cap + " (maxSupportedTransactionVersion)");
+    });
+  }
+
+  // VersionedMessage::V0 also matches historical reads. Only flag builders.
+  const builders = rust
+    ? /\b(v0::Message|MessageV0)::try_compile\s*\(/g
+    : /\b(createTransactionMessage)\s*\(\s*\{\s*version\s*:\s*0(?:\s+as\s+const)?\s*(?=[,}])|\.(compileToV0Message)\s*\(|\b(MessageV0\.compile)\s*\(/g;
+  find(builders,(at,[,name,method,compile])=>{
+    add("v0Builders",at + " · " + (rust ? name + "::try_compile" : name || method || compile));
+  });
+
+  // A fixed rate may be deliberate headroom. Never infer the target cluster's rate.
+  find(/\b([a-z_]\w*)(?:\s*:\s*(?:u64|usize|number|bigint))?\s*=(?!=|>)\s*([^;,\r\n]+)/gi,(at,[,name,expression])=>{
+    const unit = name.replace(/([a-z0-9])([A-Z])/g,"$1_$2").toLowerCase();
+    if (!/(?:^|_)(?:rent|lamports)(?:_|$)/.test(unit)) return;
+    let value = expression.trim();
+    const rate = /(?:^|_)(?:rent|lamports)_per_byte(_year)?$/.exec(unit);
+    if (!rate) {
+      // The rent-exemption formula includes 128 bytes of account overhead.
+      const factors = value.split("*").map(s=>s.trim());
+      if (factors.length !== 2) return;
+      const overhead = factors.findIndex(s=>/^\(\s*(?:128n?\s*\+[^()]+|[^()]+\+\s*128n?)\s*\)$/.test(s));
+      if (overhead < 0) return;
+      value = factors[1-overhead];
+    }
+    if (!rust) value = value.replace(/^BigInt\(\s*([\d_]+)\s*\)$/,"$1");
+    const literal = /^(\d(?:_?\d){0,3})(?:n|_?u64|_?usize)?$/.exec(value);
+    if (!literal) return;
+    const amount = Number(literal[1].replaceAll("_",""));
+    if (amount) add("rent",at + " · " + amount.toLocaleString("en-US") + " lamports per byte" + (rate?.[1] ? " per year" : ""));
+  });
+}
+
 function inspect(file, source, add, pins) {
-  const js = /\.[cm]?[jt]sx?$/.test(file);
+  if (/\.(?:[cm]?[jt]sx?|rs)$/.test(file)) return inspectCode(file,source,add);
   const yaml = /\.ya?ml$/.test(file);
-  let comment = false;
   const lines = source.split(/\r?\n/);
   for (let index=0;index<lines.length;index++) {
     let line = lines[index].trim();
-    if (js) {
-      if (line.startsWith("/*")) comment = true;
-      if (comment) {
-        if (line.includes("*/")) comment = false;
-        continue;
-      }
-      if (line.startsWith("//")) continue;
-      if (!line.includes("maxSupportedTransactionVersion")) continue;
-      // Consume quoted examples and inline comments before scanning the next property.
-      const tokens = /(?:^|[{,])\s*["']?maxSupportedTransactionVersion["']?\s*:\s*([01])\s*(?=[,}]|$)|\/\/.*|\/\*.*?\*\/|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`/g;
-      for (const [,cap] of line.matchAll(tokens)) {
-        if (cap) add(cap === "0" ? "v0Readers" : "v1Readers",file + ":" + (index+1) + " · RPC limit v" + cap + " (maxSupportedTransactionVersion)");
-      }
-      continue;
-    }
     if (!line || line.startsWith("#")) continue;
     let start = index;
     // Simple folded YAML runs join adjacent lines at the same indentation.
@@ -124,7 +164,7 @@ export function compat(args) {
   if (args.length === 1 && args[0] === "--demo") return demo();
   if (args.length === 1 && ["--help","-h"].includes(args[0])) return [
     "Draft by 0tx · Check a Solana release",
-    "", "Find deploy commands, CLI versions, RPC limits and local program builds.",
+    "", "Find deploy commands, CLI versions, RPC limits, fixed rent rates, v0 builders and local builds.",
     "Run from a Git project with Node 20 or later. Your files stay local.",
     "  " + check, "", demoHelp,
     "", "To test an upgrade on a local validator, use runtime.",
@@ -136,13 +176,13 @@ export function compat(args) {
   try {
     files = execFileSync("git",["-c","core.fsmonitor=false","ls-files","--cached","--others","--exclude-standard","-z","--","."],
       {encoding:"utf8",stdio:["ignore","pipe","ignore"],maxBuffer:16*1024*1024}).split("\0")
-      .filter(f=>/(?:^|\/)(?:Anchor\.toml|Makefile)$|\.(?:sh|bash|ya?ml|[cm]?[jt]sx?)$/.test(f));
+      .filter(f=>/(?:^|\/)(?:Anchor\.toml|Makefile)$|\.(?:sh|bash|ya?ml|rs|[cm]?[jt]sx?)$/.test(f));
   } catch {
     throw new Error("Could not list project files. Check that Git is installed and run from your repo.\n\n" + demoHelp);
   }
 
   const builds = "target/deploy";
-  const results = {deploy:[],commands:[],v0Readers:[],v1Readers:[],builds:[],buildRisks:[]};
+  const results = {deploy:[],commands:[],v0Readers:[],v1Readers:[],rent:[],v0Builders:[],builds:[],buildRisks:[]};
   const pins = new Map();
   let skipped = 0, count = 0, total = 0, risks = 0;
   try {
@@ -210,11 +250,18 @@ export function compat(args) {
   section("v1 transaction reads can fail today · SIMD-0385",results.v0Readers,
     "A v1 transaction can land while a v0 reader gets RPC error -32015.\n" +
     "Test maxSupportedTransactionVersion: 1 with both v0 and v1 responses.");
+  section("Fixed rent estimates · SIMD-0437",results.rent,
+    "Rent changes in stages. A fixed rate can overstate or understate the deposit.\n" +
+    "Compare with getMinimumBalanceForRentExemption(dataLength) on your target cluster.");
+  section("v0 transaction builders · Removal proposed · SIMD-0741",results.v0Builders,
+    "The proposal would reject new v0 transactions. No activation date is set.\n" +
+    "Test v1 with lookup table addresses inlined. Check size and account limits.\n" +
+    "Keep historical v0 decoding.");
   section("v2 transactions · In development · SIMD-0759",results.v1Readers,
     "Expect v2 transactions? Replay a v2 response before raising the limit.");
   section("Program headers · target/deploy",results.buildRisks.concat(results.builds));
   if (!count) output.push("", "No supported files checked. Run from your Solana project root.",
-    "Draft looks for scripts, configuration, JS/TS readers and target/deploy/*.so.");
+    "Draft looks for scripts, configuration, JS/TS, Rust and target/deploy/*.so.");
   else if (!risks) {
     output.push("", "No matching risk patterns found. Runtime compatibility remains untested.");
     if (!growth.length) output.push("Next · " + versionCheck + " Rehearse a larger upgrade.");

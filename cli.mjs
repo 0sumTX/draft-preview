@@ -30,7 +30,7 @@ const USAGE = `Draft by 0tx · Solana releases and devnet previews
 https://0tx.io/draft
 
 Check a release
-  preflight                 Find deploy commands, CLI versions and RPC limits
+  preflight                 Check deploys, CLI versions, RPC limits, rent and v0 builders
   preflight --demo          Compare six recorded local upgrades
   runtime <old.so> <new.so> Test a larger upgrade locally with and without ExtendProgram
     --workflow "<name>"     Start a named set of commands. Repeat for up to eight workflows

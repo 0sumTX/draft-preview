@@ -22,6 +22,8 @@ Run `npx 0tx --version` or `npx 0tx -v` to see the installed version. The downlo
 | `solana program deploy` or a CLI version | Run `solana --version` inside the release job. Rehearse that exact command with a larger build. |
 | `maxSupportedTransactionVersion: 0` in JS or TypeScript | [v1 transactions](https://solana.com/upgrades/larger-transaction-sizes) are live on devnet and mainnet (SIMD-0385). A v0 limit can reject a v1 read with RPC error `-32015`. Test the reader with a limit of 1 on both versions. |
 | `maxSupportedTransactionVersion: 1` in JS or TypeScript | [v2 transactions](https://solana.com/upgrades/post-quantum-transaction-signing) are in development (SIMD-0759). Replay a v2 response before raising the limit. The scan cannot check decoding or cluster activation. |
+| Fixed rent rate | [Rent changes in stages](https://solana.com/upgrades/reduced-rent) (SIMD-0437). Compare the deposit with `getMinimumBalanceForRentExemption(dataLength)` for the same account size on your target cluster. Keep any safety margin separate. |
+| Code that builds v0 transactions | [v0 removal](https://solana.com/upgrades/transaction-v0-removal) is proposed with no activation date (SIMD-0741). Try the same instructions in v1 with lookup table addresses inlined. Check the serialized size and account count. Keep historical v0 decoding. |
 | A program in `target/deploy/*.so` | Confirm the release build uses sBPF v3 or later for Draft uploads. A header alone cannot establish that the program runs. |
 
 **No matches?** Confirm which CLI ships the release. A source scan leaves runtime compatibility open. [Rehearse your upgrade](#rehearse-a-solana-rule-change) to see which bytes get installed.
@@ -41,6 +43,10 @@ npx 0tx preflight --demo
 This displays [six recorded local runs](examples/hello/) without reading your repo. With automatic resizing enabled and `ExtendProgram` disabled, the default deploy on CLI 4.4.2 left the original build in place. Using `--no-auto-extend` on 4.4.2 or switching to 4.5.2 installed the larger build. [Anza changed the CLI](https://github.com/anza-xyz/agave/pull/15899) to skip the extra extension when automatic resizing is active. [A separate comparison](https://github.com/0sumTX/draft-preview/actions/runs/52618004898) reproduced the default failure on 4.3.2.
 
 ### What the scan covers
+
+In JavaScript, TypeScript and Rust, Draft looks for numeric rates named like `RENT_LAMPORTS_PER_BYTE` and `LAMPORTS_PER_BYTE_YEAR`, and simple rent formulas such as `(size + 128) * 6960`. Annual and per-byte rates have different units. A fixed estimate may include deliberate headroom. Draft does not query the cluster or calculate a replacement rate.
+
+For v0 builders, Draft recognizes `createTransactionMessage({ version: 0 })`, `.compileToV0Message()`, `MessageV0.compile()` and Rust `v0::Message::try_compile` or `MessageV0::try_compile` calls. A match shows where a message is built. It cannot tell whether the app sends it. RPC version limits and historical decoders alone do not trigger this advisory.
 
 Draft recognizes literal commands in shell scripts, YAML and Makefiles, including common global options before or after `program`. Examples include `-u mainnet`, `-um`, `--url "$RPC"` and `--url=https://example.invalid`. Draft joins backslash continuations and equally indented lines in simple folded YAML run steps. Blank lines and indentation changes end the fold. The reported line is where the command starts. The report omits option values. Version hints include literal Solana and Agave settings, Anchor.toml and versioned installer commands.
 
