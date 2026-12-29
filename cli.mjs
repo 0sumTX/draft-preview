@@ -80,6 +80,7 @@ Preview lifetime
   GitHub previews start at 7 days with two 7-day renewals.
 
 Options
+  -v, --version             Print the installed 0tx version
   --lease <path>            Lease credentials. Keep .draft-lease.json out of Git.
   --api-url <url>           Override API base URL (default: https://0tx.io)
 `;
@@ -123,6 +124,10 @@ function printHint(hint) {
 
 async function main() {
   const rawArgs = process.argv.slice(2);
+  if (rawArgs.length === 1 && (rawArgs[0] === "--version" || rawArgs[0] === "-v")) {
+    console.log(JSON.parse(readFileSync(new URL("./package.json", import.meta.url), "utf8")).version);
+    return;
+  }
   if (rawArgs[0] === "preflight" || rawArgs[0] === "compat") {
     try {
       const { compat } = await import("./compat.mjs");

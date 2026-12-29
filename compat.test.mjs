@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -233,4 +233,90 @@ test("configuration pins stay useful without assuming an untested CLI has the sa
   assert.match(stdout,/ci.yaml:1/);
   assert.match(stdout,/3\.1\.14 pin\n  .*untested/i);
   assert.doesNotMatch(stdout,/No matching risk|upgrade failed|confirmed regression/i);
+});
+
+test("preflight keeps known failure pins and their locations ahead of untested pins",t=>{
+  const {init,write,run}=fixture(t);
+  init();
+  const pins=Array.from({length:8},(_,i)=>"SOLANA_VERSION=3.0."+i);
+  write("versions.sh",[...pins,"SOLANA_VERSION=4.4.2","SOLANA_VERSION=4.4.2","SOLANA_VERSION=4.3.2"].join("\n"));
+  const {stdout}=run();
+  assert.match(stdout,/versions\.sh:9 · CLI 4\.4\.2 pin · 2 locations/);
+  assert.match(stdout,/Also versions\.sh:10/);
+  assert.match(stdout,/versions\.sh:11 · CLI 4\.3\.2 pin/);
+  assert.ok(stdout.indexOf("4.3.2 pin")<stdout.indexOf("Untested version"));
+  assert.match(stdout,/Additional matches omitted/);
+  assert.equal(stdout.match(/ · CLI .* pin/g)?.length,8);
+});
+
+test("preflight keeps an unsupported sBPF build ahead of eight ordinary build headers",t=>{
+  const {init,write,run,cwd}=fixture(t);
+  init();
+  mkdirSync(join(cwd,"target/deploy"),{recursive:true});
+  const elf=Buffer.alloc(64);
+  elf.set([127,69,76,70,2,1]);
+  elf.writeUInt16LE(263,18);
+  elf.writeUInt32LE(3,48);
+  for(let i=0;i<8;i++) write("target/deploy/"+i+".so",elf);
+  elf.writeUInt32LE(0,48);
+  write("target/deploy/z.so",elf);
+  const {stdout}=run();
+  assert.match(stdout,/target\/deploy\/z\.so · sBPF v0 · Rebuild/);
+  assert.match(stdout,/Additional matches omitted/);
+});
+
+test("preflight joins simple folded YAML runs at the first command line and hides arguments",t=>{
+  const {init,write,run}=fixture(t);
+  init();
+  write("release.yml","- run: >-\n    solana --url mainnet\n    program extend $ID 100\n");
+  write("deploy.yaml",[
+    "steps:",
+    "  - name: Ship",
+    "    run: > # deploy",
+    '      solana --url "https://private.invalid/?key=opaque"',
+    "      -k private.json program",
+    "      deploy hidden.so",
+    "  - run: solana program extend $ID 200",
+  ].join("\r\n"));
+  const {stdout}=run();
+  assert.match(stdout,/release\.yml:2 · solana program extend/);
+  assert.match(stdout,/deploy\.yaml:4 · solana program deploy/);
+  assert.match(stdout,/deploy\.yaml:7 · solana program extend/);
+  assert.doesNotMatch(stdout,/mainnet|private|opaque|hidden|\$ID|No matching/);
+});
+
+test("preflight never folds across literal blocks, indentation changes, blank lines or comments",t=>{
+  const {init,write,run}=fixture(t);
+  init();
+  write("release.yml",[
+    "- run: |-", "    solana -um", "    program extend $ID 100",
+    "- run: >-", "    solana -um", "", "    program extend $ID 100",
+    "- run: >-", "    solana -um", "      program extend $ID 100",
+    "- run: >-", "    solana -um", "    # comment", "    program extend $ID 100",
+    "- run: >-", "    solana -um", "  program extend $ID 100",
+    "- run: >-", "    echo", "    solana -um program extend $ID 100",
+    "- run: >-", "    solana -um program extend", "    --help",
+  ].join("\n"));
+  write("release.sh","run: >-\n  solana -um\n  program extend $ID 100");
+  const {stdout}=run();
+  assert.doesNotMatch(stdout,/Program upgrades|solana program extend/);
+  assert.match(stdout,/No matching risk patterns/);
+});
+
+test("the CLI reports the installed package version outside Git",t=>{
+  const {cwd}=fixture(t);
+  const pkg=JSON.parse(readFileSync(new URL("./package.json",import.meta.url),"utf8"));
+  for(const flag of ["--version","-v"]){
+    const r=spawnSync(process.execPath,[cli,flag],{cwd,encoding:"utf8"});
+    assert.equal(r.status,0,r.stderr);
+    assert.equal(r.stdout,pkg.version+"\n");
+  }
+});
+
+test("the npm tarball keeps all CLI modules and the init workflow without tests or examples",()=>{
+  const cwd=fileURLToPath(new URL(".",import.meta.url));
+  const [pack]=JSON.parse(execFileSync("npm",["pack","--dry-run","--ignore-scripts","--offline","--json"],{cwd,encoding:"utf8"}));
+  const modules=readdirSync(cwd).filter(f=>f.endsWith(".mjs")&&!f.endsWith(".test.mjs"));
+  assert.deepEqual(pack.files.map(f=>f.path).sort(),
+    [...modules,"draft-preview.yml","package.json","README.md","LICENSE"].sort());
 });

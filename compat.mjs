@@ -71,11 +71,11 @@ function programCommand(line) {
 
 function inspect(file, source, add, pins) {
   const js = /\.[cm]?[jt]sx?$/.test(file);
+  const yaml = /\.ya?ml$/.test(file);
   let comment = false;
   const lines = source.split(/\r?\n/);
   for (let index=0;index<lines.length;index++) {
     let line = lines[index].trim();
-    const at = file + ":" + (index+1);
     if (js) {
       if (line.startsWith("/*")) comment = true;
       if (comment) {
@@ -84,13 +84,25 @@ function inspect(file, source, add, pins) {
       }
       if (line.startsWith("//")) continue;
       const cap = line.match(/(?:^|[{,])\s*["']?maxSupportedTransactionVersion["']?\s*:\s*([01])\s*(?=[,}]|$)/);
-      if (cap) add("readers",at + " · RPC limit v" + cap[1] + " (maxSupportedTransactionVersion)");
+      if (cap) add("readers",file + ":" + (index+1) + " · RPC limit v" + cap[1] + " (maxSupportedTransactionVersion)");
       continue;
     }
     if (!line || line.startsWith("#")) continue;
-    const start = index;
-    while (index+1 < lines.length && lines[index].endsWith("\\")) index++;
-    if (index > start) line = lines.slice(start,index+1).join("\n").replace(/\\\n/g,"").trim();
+    let start = index;
+    // Simple folded YAML runs join adjacent lines at the same indentation.
+    // Report the physical line containing the command, never the scalar marker.
+    const folded = yaml && lines[index].match(/^( *(?:- +)?)run: +>[+-]?(?: +#.*)? *$/);
+    if (folded) {
+      const indent = lines[index+1]?.match(/^ +(?=\S)/)?.[0];
+      if (!indent || indent.length <= folded[1].length) continue;
+      start = ++index;
+      while (index+1 < lines.length && lines[index+1].search(/[^ ]/) === indent.length) index++;
+      line = lines.slice(start,index+1).map(s=>s.slice(indent.length)).join(" ").trim();
+    } else {
+      while (index+1 < lines.length && lines[index].endsWith("\\")) index++;
+      if (index > start) line = lines.slice(start,index+1).join("\n").replace(/\\\n/g,"").trim();
+    }
+    const at = file + ":" + (start+1);
     const command = programCommand(line);
     if (command === "extend") add("deploy",at + " · solana program extend");
     if (command === "deploy") add("commands",at + " · solana program deploy · Check the CLI version");
@@ -126,7 +138,7 @@ export function compat(args) {
   }
 
   const builds = "target/deploy";
-  const results = {deploy:[],commands:[],readers:[],builds:[]};
+  const results = {deploy:[],commands:[],readers:[],builds:[],buildRisks:[]};
   const pins = new Map();
   let skipped = 0, count = 0, total = 0, risks = 0;
   try {
@@ -138,7 +150,7 @@ export function compat(args) {
   }
   const add = (group,text) => {
     if (results[group].length < 9) results[group].push(text);
-    if (group !== "commands") risks++;
+    if (group !== "commands" && group !== "builds") risks++;
   };
   for (const file of new Set(files.sort())) {
     let fd;
@@ -150,8 +162,7 @@ export function compat(args) {
       if (!info.isFile()) { skipped++; continue; }
       if (file.endsWith(".so")) {
         const {label,risk} = header(fd);
-        results.builds.push(file+" · "+label);
-        if (risk) risks++;
+        add(risk ? "buildRisks" : "builds",file+" · "+label);
       } else {
         if (info.size > 512*1024 || total + info.size > 24*1024*1024) { skipped++; continue; }
         total += info.size;
@@ -167,14 +178,15 @@ export function compat(args) {
   if (results.deploy.length) {
     results.deploy[0] += "\n  If ExtendProgram is disabled, this step can fail before the new build is installed.";
   }
+  const failedPins = [], otherPins = [];
   for (const [version,locations] of pins) {
     const testedFailure = version === "4.4.2" || version === "4.3.2";
     const hint = testedFailure ? "In our local test with ExtendProgram disabled, the default deploy\n  left the original build in place." :
       version === "4.5.2" ? "Installed the demo upgrade under both rules." :
       "Untested version. Check the CLI in your release job.";
     const where = locations.length === 1 ? "" : " · " + locations.length + " locations";
-    results.deploy.push(locations[0] + " · CLI " + version + " pin" + where + "\n  " + hint);
-    if (locations.length > 1) results.deploy.push("Also " + locations.slice(1,3).join(", ") + (locations.length > 3 ? " …" : ""));
+    const also = locations.length > 1 ? "\n  Also " + locations.slice(1,3).join(", ") + (locations.length > 3 ? " …" : "") : "";
+    (testedFailure ? failedPins : otherPins).push(locations[0] + " · CLI " + version + " pin" + where + "\n  " + hint + also);
     if (testedFailure) risks++;
   }
   const output = [
@@ -188,12 +200,12 @@ export function compat(args) {
     if (action) output.push(action);
   }
   const versionCheck = "Run solana --version in your release job.";
-  const growth = results.deploy.concat(results.commands);
+  const growth = failedPins.concat(results.deploy,results.commands,otherPins);
   section("Program upgrades · SIMD-0685",growth,
     "\n" + versionCheck + " Check automatic resizing.\nRehearse a larger build with and without ExtendProgram.\n" + guide);
   section("Transaction readers · SIMD-0759",results.readers,
     "Expect v2 transactions? Replay a v2 response through this reader before raising the limit.");
-  section("Program headers · target/deploy",results.builds);
+  section("Program headers · target/deploy",results.buildRisks.concat(results.builds));
   if (!count) output.push("", "No supported files checked. Run from your Solana project root.",
     "Draft looks for scripts, configuration, JS/TS readers and target/deploy/*.so.");
   else if (!risks) {

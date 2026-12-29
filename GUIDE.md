@@ -14,7 +14,7 @@ From the root of your Git repo, run the following with Node.js 20 or later.
 npx 0tx preflight
 ```
 
-The download needs network access. The scan stays local. Draft reads source files and build headers without running your scripts, uploading files, connecting to a cluster or changing the checkout. Exit 0 means the scan ran. Invalid arguments or a failed Git listing return 2.
+Run `npx 0tx --version` or `npx 0tx -v` to see the installed version. The download needs network access. The scan stays local. Draft reads source files and build headers without running your scripts, uploading files, connecting to a cluster or changing the checkout. Exit 0 means the scan ran. Invalid arguments or a failed Git listing return 2.
 
 | What Draft found | What to do next |
 | --- | --- |
@@ -35,9 +35,9 @@ This displays [six recorded local runs](examples/hello/) without reading your re
 
 ### What the scan covers
 
-Draft recognizes literal commands in shell scripts, YAML and Makefiles, including common global options before or after `program`. Examples include `-u mainnet`, `-um`, `--url "$RPC"` and `--url=https://example.invalid`. A backslash continuation points to the first line. The report omits option values. Version hints include literal Solana and Agave settings, Anchor.toml and versioned installer commands.
+Draft recognizes literal commands in shell scripts, YAML and Makefiles, including common global options before or after `program`. Examples include `-u mainnet`, `-um`, `--url "$RPC"` and `--url=https://example.invalid`. Draft joins backslash continuations and equally indented lines in simple folded YAML run steps. Blank lines and indentation changes end the fold. The reported line is where the command starts. The report omits option values. Version hints include literal Solana and Agave settings, Anchor.toml and versioned installer commands.
 
-The scan reads tracked and non-ignored untracked files below the current directory. It also checks local program headers even if Git ignores them. Draft marks partial coverage when it skips files, including links and oversized or unreadable files. It checks up to 3,000 source files, 512 KiB each and 24 MiB total, and shows up to eight results per section. Run from a narrower directory for more detail.
+The scan reads tracked and non-ignored untracked files below the current directory. It also checks local program headers even if Git ignores them. Draft marks partial coverage when it skips files, including links and oversized or unreadable files. It checks up to 3,000 source files, 512 KiB each and 24 MiB total, and shows up to eight results per section. Pins with a known failure in the local demo and program headers that need attention appear before routine matches in their sections. Run from a narrower directory for more detail.
 
 Templates, comments and unused files can produce misleading matches. Wrappers and commands assembled at runtime can hide a step.
 
