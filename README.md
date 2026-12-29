@@ -8,7 +8,7 @@ From a Solana Git checkout with Node 20+ run
 npx --yes github:0sumTX/draft-preview#test/runtime-compat compat
 ```
 
-Get file and line hints for upgrade scripts, CLI 4.4.2 pins and RPC version limits, plus sBPF versions for local builds. After download, the check stays local. It needs no wallet, build or validator. [See coverage and limits](GUIDE.md#check-a-checkout).
+Get file and line hints for upgrade scripts, CLI version pins and RPC version limits, plus sBPF versions for local builds. After download, the check stays local. It needs no wallet, build or validator. [See coverage and limits](GUIDE.md#check-a-checkout).
 
 **No project handy?** Compare the recorded outcomes from six local upgrades anywhere.
 

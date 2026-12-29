@@ -6,6 +6,9 @@ cli=solana
 if [[ ${1:-} == previous ]]; then
   cli=solana-4.4.2
   shift
+elif [[ ${1:-} == 4.3.2 ]]; then
+  cli=solana-4.3.2
+  shift
 fi
 client=("$cli" -u "$DRAFT_RPC_URL" -k "$ANCHOR_WALLET")
 if [[ ${1:-} == extend ]]; then

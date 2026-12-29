@@ -36,7 +36,7 @@ function header(fd) {
   return {label:"sBPF v" + version + (version < 3 ? " · Rebuild with cargo build-sbf --arch v3 for Draft." : " · Header only."),risk:version < 3};
 }
 
-function inspect(file, source, add) {
+function inspect(file, source, add, pins) {
   const js = /\.[cm]?[jt]sx?$/.test(file);
   let comment = false;
   for (const [index,raw] of source.split(/\r?\n/).entries()) {
@@ -56,9 +56,11 @@ function inspect(file, source, add) {
     if (/^(?:-\s*)?(?:run:\s*)?solana\s+program\s+extend(?:\s|$)/.test(line)) {
       add("deploy",at + " · solana program extend");
     }
-    if (/^(?:export\s+)?(?:solana_version|SOLANA_VERSION|AGAVE_VERSION|solana-version)\s*[:=]\s*['"]?v?4\.4\.2['"]?\s*(?:#.*)?$/.test(line) ||
-        /^(?:-\s*)?(?:run:\s*)?(?:sh|curl)\s+.*release\.anza\.xyz\/v4\.4\.2\/install\b/.test(line)) {
-      add("deploy",at + " · CLI 4.4.2 pin");
+    const pin = line.match(/^(?:export\s+)?(?:solana_version|SOLANA_VERSION|AGAVE_VERSION|solana-version)\s*[:=]\s*['"]?v?(\d{1,5}\.\d{1,5}\.\d{1,5})['"]?\s*(?:#.*)?$/) ??
+      line.match(/^(?:-\s*)?(?:run:\s*)?(?:sh|curl)\s+.*release\.anza\.xyz\/v(\d{1,5}\.\d{1,5}\.\d{1,5})\/install\b/);
+    if (pin) {
+      if (!pins.has(pin[1])) pins.set(pin[1],[]);
+      pins.get(pin[1]).push(at);
     }
   }
 }
@@ -78,6 +80,7 @@ export function compat(args) {
 
   const builds = "target/deploy";
   const results = {deploy:[],readers:[],builds:[]};
+  const pins = new Map();
   let skipped = 0, count = 0, total = 0, risks = 0;
   try {
     if (realpathSync(builds) === join(root,builds)) {
@@ -105,7 +108,7 @@ export function compat(args) {
       } else {
         if (info.size > 512*1024 || total + info.size > 24*1024*1024) { skipped++; continue; }
         total += info.size;
-        inspect(file,readFileSync(fd,"utf8"),add);
+        inspect(file,readFileSync(fd,"utf8"),add,pins);
       }
       count++;
     } catch {
@@ -113,6 +116,15 @@ export function compat(args) {
     } finally {
       if (fd !== undefined) closeSync(fd);
     }
+  }
+  for (const [version,locations] of pins) {
+    const hint = version === "4.4.2" || version === "4.3.2" ? "Can auto-extend on growth. Check the release job." :
+      version === "4.5.2" ? "The demo installed under both rules. Your deployment is untested." :
+      "Untested here. Confirm the version used to deploy.";
+    const where = locations.length === 1 ? "" : " · " + locations.length + " locations";
+    results.deploy.push(locations[0] + " · CLI " + version + " pin" + where + " · " + hint);
+    if (locations.length > 1) results.deploy.push("Also " + locations.slice(1,3).join(", ") + (locations.length > 3 ? " …" : ""));
+    if (version === "4.4.2" || version === "4.3.2") risks++;
   }
   const output = [
     "Draft · Local compatibility review · " + count + (count === 1 ? " file checked" : " files checked") + (skipped ? " · Partial · " + skipped + " skipped" : ""),

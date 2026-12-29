@@ -86,3 +86,19 @@ test("a recorded demo works outside Git and never claims to have tested this che
   assert.equal(run("--demo","--extra").status,2);
   assert.match(run().stderr,/compat --demo/);
 });
+
+test("configuration pins stay useful without assuming an untested CLI has the same behavior",t=>{
+  const {init,write,run,cwd}=fixture(t);
+  init();
+  mkdirSync(join(cwd,"programs"));
+  write("Anchor.toml",'[toolchain]\nsolana_version = "4.3.2"\n');
+  write("programs/Anchor.toml",'[toolchain]\nsolana_version = "4.3.2"\n');
+  write("ci.yaml","solana-version: '4.3.2'\n");
+  write("legacy.sh","export SOLANA_VERSION=v3.1.14\n");
+  const {stdout}=run();
+  assert.match(stdout,/4\.3\.2.*3 locations/);
+  assert.match(stdout,/Anchor.toml:2/);
+  assert.match(stdout,/ci.yaml:1/);
+  assert.match(stdout,/3\.1\.14.*untested/i);
+  assert.doesNotMatch(stdout,/No matching risk|upgrade failed|confirmed regression/i);
+});

@@ -1,5 +1,5 @@
 name: ci
-run-name: Draft · Does the same upgrade work with Solana CLI 4.4.2 and 4.5.2?
+run-name: Draft · Did this CLI change introduce, keep or fix an upgrade failure?
 
 on:
   push:
@@ -33,7 +33,10 @@ jobs:
           curl -fsSL --retry 3 https://github.com/anza-xyz/agave/releases/download/v4.4.2/solana-release-x86_64-unknown-linux-gnu.tar.bz2 -o older.tar.bz2
           echo '165d29fa81f8a0bce57c647124e38b3e0f1a03fedbb29c2d197df1a780467b1b  older.tar.bz2' | sha256sum -c -
           tar -xjOf older.tar.bz2 solana-release/bin/solana > solana-release/bin/solana-4.4.2
-          chmod +x solana-release/bin/solana-4.4.2
+          curl -fsSL --retry 3 https://github.com/anza-xyz/agave/releases/download/v4.3.2/solana-release-x86_64-unknown-linux-gnu.tar.bz2 -o previous.tar.bz2
+          echo '5c9599d7fa397375df69d58e8d4f550ee45463dd6d1ecad9e5a1f053ce8e0933  previous.tar.bz2' | sha256sum -c -
+          tar -xjOf previous.tar.bz2 solana-release/bin/solana > solana-release/bin/solana-4.3.2
+          chmod +x solana-release/bin/solana-{4.3.2,4.4.2}
           echo "$PWD/solana-release/bin" >> "$GITHUB_PATH"
       - name: Compare two CLI releases and a one-flag change
         id: runtime
@@ -75,6 +78,12 @@ jobs:
           jq -e '.status == "failed" and .runtime.failOnRegression and
             .runtime.comparisons == [{"workflow":null,"allowed":"unchanged","disabled":"regression"}] and
             .runtime.pair[1].bytes == "original installed"' regression.json
+          solana-4.3.2 --version | grep -E ' 4\.3\.2( |$)'
+          DRAFT_REPORT_PATH=existing.json node ../../cli.mjs runtime target/small/draft_hello.so target/big/draft_hello.so \
+            --base 'bash upgrade.sh 4.3.2' --test 'bash upgrade.sh previous' --fail-on-regression
+          jq -e '.status == "changed" and .runtime.comparisons[0].disabled == "existing" and
+            all(.runtime.base, .runtime.pair; .[0].code == 0 and .[0].bytes == "candidate installed" and
+              .[1].code == 1 and .[1].bytes == "original installed")' existing.json
           upgrade='bash upgrade.sh'
           code=0
           DRAFT_REPORT_PATH=failure.json node ../../cli.mjs runtime target/small/draft_hello.so target/big/draft_hello.so \

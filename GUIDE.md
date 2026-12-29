@@ -12,7 +12,7 @@ After installation the check reads local files. It never builds, executes projec
 
 | Observation | What to check next |
 | --- | --- |
-| Literal `solana program extend` or a 4.4.2 pin in shell, YAML, Makefile or Anchor.toml | Confirm the release job uses it. Check [automatic resizing and removal](https://solana.com/upgrades/simpler-program-deploys) separately and rehearse the actual command with a larger build. |
+| Literal `solana program extend` or literal CLI version pins in shell, YAML, Makefile or Anchor.toml | Check the actual release job. [4.3.2](https://github.com/anza-xyz/agave/blob/v4.3.2/cli/src/program.rs#L2844-L2854) and [4.4.2](https://github.com/anza-xyz/agave/blob/v4.4.2/cli/src/program.rs#L2844-L2854) can extend on growth. Other versions need their own evidence. Check [automatic resizing and removal](https://solana.com/upgrades/simpler-program-deploys) separately and rehearse the actual command with a larger build. |
 | Literal `maxSupportedTransactionVersion` of 0 or 1 in JavaScript or TypeScript | Check whether this code can receive [v2 transactions](https://solana.com/upgrades/post-quantum-transaction-signing). Replay a v2 block or transaction with the real reader. Raising the limit alone cannot prove decoding. |
 | Solana ELF header in `target/deploy/*.so` | Check the reported sBPF version against the release build. Draft accepts v3+ for uploads. A header cannot establish that a program loads or works. |
 
