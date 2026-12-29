@@ -43,10 +43,12 @@ export function gate(account, slot) {
 async function gates(url, read, commitment) {
   const {context:{slot,apiVersion},value} = await read(url, "getMultipleAccounts",
     [[removal,resize], {encoding:"base64",commitment}]);
-  assert(gate(value[1],slot) === "on", "Cannot confirm automatic resizing (SIMD-0433).");
+  assert(Number.isSafeInteger(slot) && slot >= 0 && Array.isArray(value) && value.length === 2,
+    "Missing feature observations.");
+  const resizing = gate(value[1],slot);
   // A fresh validator omits the account for an explicitly deactivated feature.
   const state = commitment === "confirmed" && value[0] === null ? "off" : gate(value[0],slot);
-  return {state,slot,version:apiVersion};
+  return {state,resize:resizing,slot,version:apiVersion};
 }
 
 export async function targetGate(cluster, read = rpc) {
@@ -54,8 +56,8 @@ export async function targetGate(cluster, read = rpc) {
   const url = "https://api." + cluster + ".solana.com";
   try {
     assert(await read(url,"getGenesisHash") === genesis[cluster]);
-    const {state,slot} = await gates(url,read,"finalized");
-    return {cluster,state,slot};
+    const {state,resize,slot} = await gates(url,read,"finalized");
+    return {cluster,state,resize,slot};
   } catch {
     return {cluster,state:"unknown"};
   }
@@ -67,6 +69,7 @@ export function result({pair,base,target,version,from,to,before,after,extensions
   const {status,missing,headline,body} = runtimeReview(runtime);
   const rollout = target ? target.cluster + " · removal " +
     ({on:"active",off:"inactive",unknown:"unknown"}[state]) +
+    (target.resize ? " · resizing " + target.resize : "") +
     (target.slot != null ? " at finalized slot " + target.slot : "") : "Offline · activation unchecked";
   const describe = ({code,bytes}) => (code === null ? "interrupted" : "exit " + code) + ", " + bytes;
   const rows = [...(base ? [["Reference",...base.map(describe)]] : []),["Candidate",...pair.map(describe)]];
@@ -74,7 +77,7 @@ export function result({pair,base,target,version,from,to,before,after,extensions
     rows.map(([label,off,on]) => label + " · off " + off + ", on " + on).join(". ") + ".";
   const scope = "Local Agave " + version + " · SIMD-0685 · " + before + " → " + after + " bytes";
   const note = extensions.length ? extensions.join(" and ") +
-    " used ExtendProgram with removal off. Upgrade auto-resizes."
+    " used ExtendProgram with removal off."
     : missing ? "Check the command and confirm it installs the candidate at the supplied ID."
     : "Checks the upgrade command and exact installed bytes only.";
   const report = {schema:DRAFT_REPORT_SCHEMA,suite:"SIMD-0685",runtime,status,headline,summary:status === "passed" ? summary+" "+note : summary,
@@ -107,11 +110,11 @@ export async function installed(url, program, old, next, read = rpc) {
   try {
     const executable = await account(program,"jsonParsed");
     const address = executable?.data?.parsed?.info?.programData;
-    if (!executable?.executable || executable.owner !== loader || !address) return "bytes unknown";
+    if (executable?.executable !== true || executable.owner !== loader || typeof address !== "string" || !address) return "bytes unknown";
     const pd = await account(address,"base64");
-    if (pd?.owner !== loader || pd.data?.[1] !== "base64") return "bytes unknown";
+    if (pd?.owner !== loader || pd.data?.[1] !== "base64" || typeof pd.data[0] !== "string") return "bytes unknown";
     const data = Buffer.from(pd.data[0],"base64");
-    if (data.length < 45 || data.readUInt32LE(0) !== 3) return "bytes unknown";
+    if (data.length < 45 || data.readUInt32LE(0) !== 3 || data.toString("base64") !== pd.data[0]) return "bytes unknown";
     const bytes = data.subarray(45);
     if (bytes.equals(next)) return "candidate installed";
     return bytes.equals(old) ? "original installed" : "other bytes";
@@ -139,8 +142,10 @@ async function runOnce({home, old, next, program, wallet, authority, env}, comma
       assert(!stopped && Date.now() < until,"Local Agave did not start. Check solana-test-validator and ports.");
       await sleep(150);
     }
-    const {state,version} = await gates(url,rpc,"confirmed");
-    assert(state === (enabled ? "on" : "off") && /^\d+\.\d+\.\d+$/.test(version), "Could not confirm SIMD-0685. Use Agave 4.5.2.");
+    const {state,resize,version} = await gates(url,rpc,"confirmed");
+    assert(resize === "on", "Cannot confirm automatic resizing (SIMD-0433).");
+    assert(state === (enabled ? "on" : "off") && typeof version === "string" && /^\d{1,5}\.\d{1,5}\.\d{1,5}$/.test(version),
+      "Could not confirm SIMD-0685. Use Agave 4.5.2.");
     assert(!stopped && (await rpc(url,"getBalance",[authority,{commitment:"confirmed"}])).value > 0 &&
       await installed(url,program,old,next) === "original installed", "Local ledger does not match the test fixture.");
     // CLI tools can print temporary signer recovery material. Only report the exit and observed bytes.

@@ -1,21 +1,23 @@
-## Draft · With ExtendProgram disabled, only the proposed command installed the larger build
+## Draft · ✅ Proposed upgrade installed as expected with ExtendProgram disabled
 
-The reference used `ExtendProgram` when allowed and left the original in place with `ExtendProgram` disabled. The proposed command installed the exact new bytes both times.
+**Goal** · Install the exact larger build under both rules (15,960 → 315,944 bytes).
 
 | Upgrade command | `ExtendProgram` allowed | `ExtendProgram` disabled |
 | --- | --- | --- |
 | Reference | ✅ Installed | ❌ Failed · original remains |
 | Proposed | ✅ Installed | ✅ Installed |
 
-**Local Agave 4.5.2** · 15,960 → 315,944 bytes · Installation only. Run application tests separately.
+The reference used `ExtendProgram` when allowed. With `ExtendProgram` disabled, the reference failed to replace the original build.
 
-Automatic resizing ([SIMD-0433](https://github.com/solana-foundation/solana-improvement-documents/blob/main/proposals/0433-loader-v3-set-program-data-to-elf-length.md)) was enabled in every local run. [SIMD-0685](https://solana.com/upgrades/simpler-program-deploys) removes the separate `ExtendProgram` instruction.
+**Local Agave 4.5.2** · Automatic resizing ([SIMD-0433](https://github.com/solana-foundation/solana-improvement-documents/blob/main/proposals/0433-loader-v3-set-program-data-to-elf-length.md)) was enabled in every local run. It lets direct `Upgrade` grow the program even before [SIMD-0685](https://solana.com/upgrades/simpler-program-deploys) removes `ExtendProgram`.
 
 **Target cluster** · Activation unchecked
 
-**Next step** · Confirm automatic resizing on the target cluster. With resizing active, you can switch to direct `Upgrade` before removal.
+**Next step** · Confirm automatic resizing on the target cluster. If active, test direct `Upgrade` without the separate extension.
 
-[Original measurements](https://github.com/0sumTX/draft-preview/actions/runs/52597775820/attempts/1) · [Compare the commands](upgrade.sh) · [Read the CI check](../../.github/workflows/ci.yml)
+**Untested** · Application behavior and upgrades without automatic resizing. Run application tests on the new build.
+
+[Original measurements](https://github.com/0sumTX/draft-preview/actions/runs/52600838926/attempts/1) · [Compare the commands](upgrade.sh) · [Read the CI check](../../.github/workflows/ci.yml)
 
 ---
 

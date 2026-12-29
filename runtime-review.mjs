@@ -23,29 +23,33 @@ export function runtimeReview({pair,base,target,before,after,extensions,version}
   if (!validPair(pair) || (base != null && !validPair(base)) ||
       (version !== undefined && (typeof version !== "string" || !/^\d{1,5}\.\d{1,5}\.\d{1,5}$/.test(version))) ||
       ![before,after].every(Number.isSafeInteger) || before < 1 || after <= before ||
-      !Array.isArray(extensions) || extensions.length > 2 ||
+      !Array.isArray(extensions) || extensions.length > 2 || new Set(extensions).size !== extensions.length ||
       !extensions.every(name => name === "Candidate" || (base && name === "Reference"))) return null;
   const state = target?.state;
+  // Earlier reports only returned a known removal state after confirming resizing.
+  const resize = target?.resize === undefined ? (state === "unknown" ? "unknown" : "on") : target.resize;
   if (target != null && (!["devnet","mainnet-beta"].includes(target.cluster) ||
-      !["off","on","unknown"].includes(state) ||
-      ((state !== "unknown" || target.slot != null) && !(Number.isSafeInteger(target.slot) && target.slot >= 0)))) return null;
+      ![state,resize].every(x => ["off","on","unknown"].includes(x)) ||
+      ((state !== "unknown" || resize !== "unknown" || target.slot != null) &&
+        !(Number.isSafeInteger(target.slot) && target.slot >= 0)))) return null;
 
   const outcomes = pair.map(verdict);
-  const active = state === "on" ? outcomes[1] : state === "off" ? outcomes[0] : undefined;
+  const unmatched = target && (resize !== "on" || state === "unknown");
+  const active = target && !unmatched && outcomes[state === "on" ? 1 : 0];
   const bothFailed = outcomes.every(x => x === "failed");
   const missing = outcomes.includes("unverified") || base?.some(run => verdict(run) === "unverified");
-  const status = bothFailed || active === "failed" ? "failed" : missing || state === "unknown" ? "incomplete" :
+  const status = bothFailed || active === "failed" ? "failed" : missing || unmatched ? "incomplete" :
     outcomes.includes("failed") ? "changed" : "passed";
-  const rollout = !target ? "Activation unchecked" : state === "unknown" ? target.cluster + " activation unknown" :
-    target.cluster + " · SIMD-0433 automatic resizing active · SIMD-0685 removal " +
-    (state === "on" ? "active" : "inactive") + " at finalized slot " + target.slot;
+  const label = {on:"active",off:"inactive",unknown:"unknown"};
+  const rollout = !target ? "Activation unchecked" : state === "unknown" && resize === "unknown" ? target.cluster + " activation unknown" :
+    target.cluster + " · SIMD-0433 automatic resizing " + label[resize] + " · SIMD-0685 removal " +
+    label[state] + " at finalized slot " + target.slot;
   const improved = base && verdict(base[0]) === "installed" && verdict(base[1]) === "failed" &&
     base[1].bytes === "original installed";
   const headline = {
-    passed: improved ? "With ExtendProgram disabled, only the proposed command installed the larger build" :
-      "The proposed command installed the larger build under both rules",
-    changed: "Advisory · Upgrade failed with ExtendProgram " + (outcomes[1] === "failed" ? "disabled" : "allowed"),
-    failed: bothFailed ? "Upgrade command failed under both rules" : "Upgrade failed under the observed " + target?.cluster + " rule",
+    passed: "✅ Proposed upgrade installed as expected with ExtendProgram disabled",
+    changed: "Advisory · Command failed with ExtendProgram " + (outcomes[1] === "failed" ? "disabled" : "allowed"),
+    failed: bothFailed ? "Upgrade command failed under both rules" : "Command failed under the observed " + target?.cluster + " rule",
     incomplete: "Upgrade comparison incomplete",
   }[status];
   const row = (name,runs) => "| " + name + " | " + runs.map(cell).join(" | ") + " |";
@@ -53,25 +57,28 @@ export function runtimeReview({pair,base,target,before,after,extensions,version}
     "| --- | --- | --- |", ...(base ? [row("Reference",base)] : []),row("Proposed",pair)];
   const failed = pair.filter(run => verdict(run) === "failed");
   let next;
-  if (missing) next = "Check the command, program ID and installed bytes before relying on this result.";
-  else if (state === "unknown" && !bothFailed) next = "Recheck cluster activation before deciding which result applies.";
-  else if (failed.some(run => run.bytes === "candidate installed")) next = "The new build landed despite a command failure. Check the steps after installation before retrying.";
+  if (failed.some(run => run.bytes === "candidate installed")) next = "The new build landed despite a command failure. Check the steps after installation before retrying.";
+  else if (missing) next = "Check the command, program ID and installed bytes before relying on this result.";
+  else if (unmatched && !bothFailed) next = resize === "off"
+    ? "Neither local rule matches this cluster. Rehearse with automatic resizing disabled before switching."
+    : "Recheck cluster activation before deciding which result applies.";
   else if (status === "passed" && improved) {
-    next = (extensions.includes("Reference") ? "The reference used `ExtendProgram` when allowed and" : "The reference") +
-      " left the original in place with `ExtendProgram` disabled. The proposed command installed the exact new bytes both times.";
-  } else if (status === "passed") next = "The installed bytes matched the proposed build in both runs.";
-  else if (extensions.includes("Candidate") && outcomes[1] === "failed" && outcomes[0] === "installed") {
-    next = "The proposed command used `ExtendProgram`. Try a direct `Upgrade` and rerun both checks.";
-  } else next = "Inspect the failed command before retrying. The exit code alone does not explain the failure.";
+    next = (extensions.includes("Reference") ? "The reference used `ExtendProgram` when allowed. " : "") +
+      "With `ExtendProgram` disabled, the reference failed to replace the original build.";
+  } else if (extensions.includes("Candidate") && outcomes[1] === "failed" && outcomes[0] === "installed") {
+    next = "The proposed command used `ExtendProgram` when allowed. Try a direct `Upgrade` and rerun both local checks.";
+  } else if (status !== "passed") next = "Inspect the failed command before retrying. The exit code alone does not explain the failure.";
   const growth = before.toLocaleString("en-US") + " → " + after.toLocaleString("en-US") + " bytes";
-  const body = [next,"",...table,""];
-  body.push("**Local " + (version ? "Agave " + version : "validators") + "** · " + growth + " · Installation only. Run application tests separately.","",
-    "Automatic resizing ([SIMD-0433](https://github.com/solana-foundation/solana-improvement-documents/blob/main/proposals/0433-loader-v3-set-program-data-to-elf-length.md)) was enabled in every local run. [SIMD-0685](https://solana.com/upgrades/simpler-program-deploys) removes the separate `ExtendProgram` instruction.","",
+  const body = ["**Goal** · Install the exact larger build under both rules (" + growth + ").","",...table,""];
+  if (next) body.push(next,"");
+  body.push("**Local " + (version ? "Agave " + version : "validators") + "** · Automatic resizing ([SIMD-0433](https://github.com/solana-foundation/solana-improvement-documents/blob/main/proposals/0433-loader-v3-set-program-data-to-elf-length.md)) was enabled in every local run. " +
+    "It lets direct `Upgrade` grow the program even before [SIMD-0685](https://solana.com/upgrades/simpler-program-deploys) removes `ExtendProgram`.","",
     "**Target cluster** · " + rollout);
   if (status === "passed" && improved && extensions.includes("Reference")) {
-    body.push("", "**Next step** · " + (!target ? "Confirm automatic resizing on the target cluster. " : "") +
-      (state === "on" ? "Use direct `Upgrade` in place of the separate extension." :
-        "With resizing active, you can switch to direct `Upgrade` before removal."));
+    body.push("", "**Next step** · " + (!target ? "Confirm automatic resizing on the target cluster. If active, test" : "Test") +
+      " direct `Upgrade` without the separate extension.");
   }
+  body.push("", "**Untested** · Application behavior and upgrades without automatic resizing." +
+    (status === "passed" ? " Run application tests on the new build." : ""));
   return {status,missing,headline,body:body.join("\n")};
 }

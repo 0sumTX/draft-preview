@@ -156,13 +156,13 @@ Replace `--test "$upgrade"` with `--test 'bash ci/upgrade.sh'` to exercise your 
 - **Command environment.** Bash receives the local URL in `DRAFT_RPC_URL`, `SOLANA_RPC_URL` and `ANCHOR_PROVIDER_URL`, a temporary local authority file in `ANCHOR_WALLET`, the program address in `DRAFT_PROGRAM_ID` and a copy of the candidate in `DRAFT_SO_PATH`. Use these inputs explicitly. Only `PATH` is inherited. Each run has a temporary home and shares the project working directory. Draft suppresses command output because some tools print signer recovery material. Use trusted commands and disposable runners. This is not a sandbox.
 - **After a failure.** Each cell shows the command exit and the bytes observed on that ledger. `exit 1, original installed` means the original build was still present. `exit 1, candidate installed` means the new bytes landed and the command still failed. Check the remaining steps before retrying. `other bytes` matches neither build. `bytes unknown` means the read could not establish the contents. Interrupted commands stay incomplete.
 - **When to switch.** SIMD-0433 lets `Upgrade` resize the program automatically. Once it is active on your target cluster, you can test the direct upgrade and drop the separate extension before SIMD-0685 removes `ExtendProgram`. Run application tests against the upgraded program before release.
-- **Activation.** Omit `--cluster` for local evidence only. With `devnet` or `mainnet-beta`, Draft reads the public RPC genesis hash and two feature accounts at finalized commitment. No binaries, program addresses or transactions go to that endpoint. Approval and rollout dates never establish activation. Other local defaults may differ from the target cluster.
+- **Activation.** Omit `--cluster` for local evidence only. With `devnet` or `mainnet-beta`, Draft reads the public RPC genesis hash and two feature accounts at finalized commitment. No binaries, program addresses or transactions go to that endpoint. Draft reports resizing and removal separately at the observed slot. It selects a matching local result only when resizing is active and the removal state is known. Approval and rollout dates never establish activation. Other local defaults may differ from the target cluster.
 
 | Candidate result | Draft report | CLI exit |
 | --- | --- | --- |
 | Exact install under both rules | Passed | 0 |
 | Command failed only under the other rule, or one rule failed and no cluster was requested | Changed · advisory | 0 |
-| Requested cluster observation unavailable | Incomplete · activation unknown | 0 |
+| Requested cluster has resizing inactive or either activation is unknown | Incomplete · no confirmed match | 0 |
 | Command failed under the observed rule or under both rules | Failed | 1 |
 | Missing command, exit zero without matching bytes or setup failure | Incomplete | 2 |
 

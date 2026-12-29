@@ -31,9 +31,37 @@ test("a failed cluster read or wrong genesis never substitutes a forecast for ac
     return method === "getGenesisHash" ? "EtWTRABZaYq6iMfeYKouRu166VU2xqa1wcaWoxPkrZBG" :
       {context:{slot:123},value:[pending,feature]};
   });
-  assert.deepEqual(live,{cluster:"devnet",state:"off",slot:123});
+  assert.deepEqual(live,{cluster:"devnet",state:"off",resize:"on",slot:123});
   assert.equal(calls[1].params[1].commitment,"finalized");
   await assert.rejects(targetGate("https://other.invalid"),/cluster/);
+});
+
+test("a partial cluster read keeps both feature observations but cannot select a local rule", async () => {
+  for (const [removal,resizing,state,resize] of [
+    [pending,pending,"off","off"], [feature,null,"on","unknown"], [null,feature,"unknown","on"],
+  ]) {
+    const target = await targetGate("devnet", async (url,method) =>
+      method === "getGenesisHash" ? "EtWTRABZaYq6iMfeYKouRu166VU2xqa1wcaWoxPkrZBG" :
+        {context:{slot:123},value:[removal,resizing]});
+    assert.deepEqual(target,{cluster:"devnet",slot:123,state,resize});
+    for (const pair of [[ok,ok],[ok,failed],[failed,ok]]) {
+      const {report,markdown,exit} = result({...meta,target,pair,base:[ok,failed],extensions:["Reference"]});
+      assert.equal(report.status,"incomplete");
+      assert.match(report.summary,new RegExp("resizing " + resize));
+      assert.equal(exit,0);
+      const parsed = parseDraftReport(report);
+      assert.ok(parsed.ok);
+      const pr = formatComment({kind:"verify",draftReport:parsed.report,binarySha256:meta.to,verifyCmdRan:true,verifyCmdOk:true});
+      for (const text of [pr,markdown]) {
+        const top = text.split("<details>")[0];
+        const label = {on:"active",off:"inactive",unknown:"unknown"};
+        assert.ok(top.includes("automatic resizing " + label[resize]));
+        assert.ok(top.includes("removal " + label[state] + " at finalized slot 123"));
+        assert.doesNotMatch(top,/switch to direct|try a direct|failed under the observed/i);
+      }
+    }
+    assert.equal(result({...meta,target,pair:[failed,failed]}).exit,1);
+  }
 });
 
 test("the installed build is identified by exact ProgramData bytes on a confirmed read", async () => {
@@ -42,19 +70,20 @@ test("the installed build is identified by exact ProgramData bytes on a confirme
   const old = Buffer.from([1]), next = Buffer.from([1,2]);
   const header = Buffer.alloc(45);
   header.writeUInt32LE(3);
-  const inspect = async bytes => {
+  const inspect = async (bytes, suffix = "") => {
     const reads = [];
     const state = await installed("local","program",old,next,async (url,method,[id,options]) => {
       reads.push([id,options.commitment]);
       if (id === "program") return {value:program};
       if (bytes === null) throw Error("private command output");
-      return {value:{owner,data:[bytes.toString("base64"),"base64"]}};
+      return {value:{owner,data:[bytes.toString("base64") + suffix,"base64"]}};
     });
     assert.deepEqual(reads,[["program","confirmed"],["data","confirmed"]]);
     return state;
   };
   assert.equal(await inspect(Buffer.concat([header,old])),"original installed");
   assert.equal(await inspect(Buffer.concat([header,next])),"candidate installed");
+  assert.equal(await inspect(Buffer.concat([header,next]),"!"),"bytes unknown");
   assert.equal(await inspect(Buffer.concat([header,next,Buffer.alloc(1)])),"other bytes");
   assert.equal(await inspect(Buffer.concat([Buffer.alloc(45),next])),"bytes unknown");
   assert.equal(await inspect(null),"bytes unknown");
@@ -99,7 +128,7 @@ test("a missing or interrupted command and an unproven install stay incomplete",
 test("all four runs and extension evidence fit the review summary", () => {
   const run = {code:254,bytes:"candidate installed"};
   const {report} = result({...meta,pair:[ok,ok],base:[run,run],extensions:["Reference","Candidate"],
-    target:{cluster:"mainnet-beta",state:"off",slot:Number.MAX_SAFE_INTEGER}});
+    target:{cluster:"mainnet-beta",state:"off",resize:"on",slot:Number.MAX_SAFE_INTEGER}});
   assert.equal(parseDraftReport(report).report.summary,report.summary);
   assert.match(report.summary,/Reference and Candidate used ExtendProgram/);
 });
@@ -166,27 +195,31 @@ test("a reference failure is visible alongside a successful candidate without cl
   assert.doesNotMatch(markdown,/outage|safe to deploy/i);
 });
 
-test("the review shows which command still installs a larger build when ExtendProgram is disabled", () => {
+test("the CLI and PR explain why installing the larger build is the intended outcome", () => {
   const {report,markdown} = result({...meta,pair:[ok,ok],base:[ok,failed],extensions:["Reference"]});
   const parsed = parseDraftReport(report).report;
   const review = formatComment({kind:"verify",draftReport:parsed,binarySha256:meta.to,verifyCmdRan:true,verifyCmdOk:true});
   for (const text of [review,markdown]) {
     const top=text.split("<details>")[0];
-    assert.match(top,/With ExtendProgram disabled, only the proposed command installed the larger build/);
-    assert.match(top,/reference used `ExtendProgram`.*original/i);
-    assert.match(top,/automatic resizing.*SIMD-0433/i);
-    assert.match(top,/SIMD-0685.*removes.*ExtendProgram/i);
-    assert.match(top,/Confirm automatic resizing.*target cluster.*direct `Upgrade`.*before removal/i);
-    assert.match(top,/installation only.*application tests/i);
+    assert.match(top,/proposed upgrade installed as expected with ExtendProgram disabled/i);
+    assert.match(top,/Goal.*Install the exact larger build under both rules/);
+    assert.match(top,/reference used `ExtendProgram` when allowed/i);
+    assert.match(top,/disabled, the reference failed to replace the original build/);
+    assert.match(top,/automatic resizing.*SIMD-0433.*every local run/i);
+    assert.match(top,/direct `Upgrade`.*grow.*before.*SIMD-0685.*removes.*ExtendProgram/i);
+    assert.match(top,/Confirm automatic resizing.*target cluster.*If active, test direct `Upgrade`/);
+    assert.match(top,/Untested.*application behavior.*without automatic resizing/i);
+    assert.match(top,/Run application tests/i);
     assert.match(top,/Local Agave 4\.5\.2/);
     assert.match(top,/15,000.*30,000/);
     assert.match(top,/Reference.*Installed.*Failed.*original/);
     assert.match(top,/Proposed.*Installed.*Installed/);
     assert.match(top,/activation unchecked/i);
     assert.doesNotMatch(top,/exit 0|Copy this prompt|Evidence|Deployment skipped|SHA-256/);
+    assert.doesNotMatch(top,/proposed command used|fallback|safe to deploy/i);
   }
   const mismatch=formatComment({kind:"verify",draftReport:parsed,binarySha256:meta.from,verifyCmdRan:true,verifyCmdOk:true});
-  assert.doesNotMatch(mismatch,/only the proposed command/i);
+  assert.doesNotMatch(mismatch,/installed as expected/i);
   assert.match(mismatch,/mismatch/);
 });
 
@@ -197,9 +230,19 @@ test("a confirmed resize feature permits direct Upgrade while removal is still i
   const {markdown:unknown}=review([ok,ok],"unknown",[ok,failed]);
   assert.doesNotMatch(unknown,/automatic resizing active|removal active/i);
   const {report,markdown:both}=review([ok,ok],"on",[ok,ok]);
-  assert.doesNotMatch(both,/only the proposed|before removal/i);
+  assert.doesNotMatch(both,/reference failed|reference used|Next step|before removal/i);
   delete report.runtime.version;
   assert.ok(parseDraftReport(report).ok);
+});
+
+test("a partial install or missing evidence cannot be mistaken for a failed installation or a fix", () => {
+  const partial = {code:1,bytes:"candidate installed"};
+  const top = review([ok,partial],"on").markdown.split("<details>")[0];
+  assert.match(top,/command failed.*devnet/i);
+  assert.match(top,/new build landed despite a command failure/i);
+  for (const text of [top,review([ok,skipped],"off").markdown,review([ok,ok],"off",[ok,partial]).markdown]) {
+    assert.doesNotMatch(text,/reference failed to replace|Upgrade failed|Next step.*direct `Upgrade`/i);
+  }
 });
 
 test("the first screen distinguishes a future risk from a failure under the observed rule", () => {
@@ -216,7 +259,10 @@ test("the first screen distinguishes a future risk from a failure under the obse
 
 test("malformed or contradictory runtime evidence cannot supply a passing review", () => {
   const {report}=review([ok,ok],"off");
-  for (const edit of [{version:"4.5.2\n# Success"},{version:["4.5.2"]},{pair:[ok,failed]},{target:{cluster:"[example](bad)",state:"on",slot:1}},{pair:[ok,{code:0,bytes:"<img>"}]}]) {
+  for (const edit of [{version:"4.5.2\n# Success"},{version:["4.5.2"]},{pair:[ok,failed]},
+    {target:{cluster:"[example](bad)",state:"on",slot:1}},{pair:[ok,{code:0,bytes:"<img>"}]},
+    {extensions:["Candidate","Candidate"]}, {target:{cluster:"devnet",state:"on",resize:"off",slot:1}},
+    {target:{cluster:"devnet",state:"on",resize:"bad",slot:1}}]) {
     assert.equal(parseDraftReport({...report,runtime:{...report.runtime,...edit}}).ok,false);
   }
 });
