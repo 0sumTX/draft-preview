@@ -406,8 +406,8 @@ By default, Draft updates one comment on each push. Separate Surfpool jobs keep 
 | --- | --- |
 | **Top actions** | Prefilled simulation examples appear first when available. Other controls, including **Try preview**, **Verify result** and **Replay**, move into **Build & lease details** in that case. |
 | **Findings** | Prioritized numbered list (`P0 · Blocking`, `P1 · Review`, `P2 · Note`) shown only when real issues, behavioral diffs, compute breaches, or warnings occur |
-| **Evidence** | Explicit **Ran**, **Changed**, **Verified** (on-chain ProgramData vs. upload-only vs. report binary hash match), and **Unchecked** scope on every run |
-| **Copy this prompt into your coding agent** | A single visible block contains the task and PR link when available. A failed check asks for diagnosis and a proposed fix. A passing check asks for independent review. The prompt requests no edits. |
+| **Evidence** | Runtime comparisons lead with the installation result under each rule. Expand the command details for exit codes and hashes. Preview-only and matched event reviews also fold their evidence. Other checks show explicit **Ran**, **Changed**, **Verified** (on-chain ProgramData vs. upload-only vs. report binary hash match), and **Unchecked** scope on every run |
+| **Copy this prompt into your coding agent** | Expand **Review with a coding agent** for the task and PR link when available. A failed check asks for diagnosis and a proposed fix. A passing check asks for independent review. The prompt requests no edits. |
 | **Build & lease details** | Inspect the project replay command, workflow commit, PR head when different, and lease terms. Copy the program ID and full binary SHA-256 separately when available. |
 
 ## How long previews last

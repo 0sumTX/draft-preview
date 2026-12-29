@@ -1,6 +1,8 @@
 // Strict validation, sanitization, and fail-closed evaluation for optional
 // `0tx.draft.report.v1` verification reports and PR simulation examples.
 
+import { runtimeReview } from "./runtime-review.mjs";
+
 export const DRAFT_REPORT_SCHEMA = "0tx.draft.report.v1";
 export const MAX_REPORT_BYTES = 256 * 1024;
 
@@ -67,6 +69,14 @@ export function parseDraftReport(raw) {
       return { ok: false, error: "Report binary_sha256 must be 64 hex characters." };
     }
     binarySha256 = raw.binary_sha256.trim().toLowerCase();
+  }
+
+  let runtime;
+  if (raw.suite === "SIMD-0685" && raw.runtime !== undefined) {
+    runtime = isObj(raw.runtime) && runtimeReview(raw.runtime);
+    if (!runtime || runtime.status !== raw.status || !binarySha256) {
+      return {ok:false, error:"Runtime observations must agree with the reported status and identify the candidate."};
+    }
   }
 
   let checks = null;
@@ -236,6 +246,7 @@ export function parseDraftReport(raw) {
     report: {
       schema: DRAFT_REPORT_SCHEMA,
       suite: cleanText(raw.suite, 80),
+      ...(runtime ? {runtime} : {}),
       status: effectiveStatus,
       reported_status: raw.status,
       headline: cleanText(raw.headline, 140),

@@ -1,4 +1,5 @@
 name: ci
+run-name: Draft · Can we drop ExtendProgram and still ship a larger build?
 
 on:
   push:
@@ -19,6 +20,45 @@ jobs:
         with:
           node-version: 24
       - run: node --check lib.mjs && node --check index.mjs && node --check litesvm.mjs && node --check cli.mjs && node --check report.mjs && node --test *.test.mjs
+      - name: Install Agave for two local upgrade rules
+        working-directory: ${{ runner.temp }}
+        run: |
+          curl -fsSL --retry 3 https://github.com/anza-xyz/agave/releases/download/v4.5.2/solana-release-x86_64-unknown-linux-gnu.tar.bz2 -o runtime.tar.bz2
+          echo '57705a1dc97306cdf5c43026c0b4baaa99c3b4601fc07c40dd42abc0f38a3933  runtime.tar.bz2' | sha256sum -c -
+          tar -xjf runtime.tar.bz2 solana-release/bin/{solana,solana-keygen,solana-test-validator}
+          echo "$PWD/solana-release/bin" >> "$GITHUB_PATH"
+      - name: Compare an explicit extension with a direct upgrade
+        id: runtime
+        uses: ./
+        with:
+          mode: verify
+          comment: "false"
+          install-sbf: "true"
+          working-directory: examples/hello
+          build-cmd: |
+            cargo build-sbf --arch v3 --tools-version v1.56 --sbf-out-dir target/small
+            cargo build-sbf --arch v3 --tools-version v1.56 --features big --sbf-out-dir target/big
+          so-path: target/big/draft_hello.so
+          report-path: runtime.json
+          verify-cmd: >-
+            node "$GITHUB_ACTION_PATH/cli.mjs" runtime target/small/draft_hello.so "$DRAFT_SO_PATH"
+            --base 'bash upgrade.sh extend' --test 'bash upgrade.sh'
+      - name: Check the success and distinguish two commands that exited 1
+        working-directory: examples/hello
+        env:
+          RESULT: ${{ steps.runtime.outputs.verify-status }}
+        run: |
+          test "$RESULT" = passed
+          jq -e '.status == "passed" and .runtime.extensions == ["Reference"] and
+            .runtime.base[0].code == 0 and .runtime.base[0].bytes == "candidate installed" and
+            .runtime.base[1].code != 0 and .runtime.base[1].bytes == "original installed" and
+            all(.runtime.pair[]; .code == 0 and .bytes == "candidate installed")' runtime.json
+          upgrade='bash upgrade.sh'
+          code=0
+          DRAFT_REPORT_PATH=failure.json node ../../cli.mjs runtime target/small/draft_hello.so target/big/draft_hello.so \
+            --base 'exit 1' --test "$upgrade && exit 1" || code=$?
+          test "$code" = 1
+          jq -e '.status == "failed" and (.summary | contains("off exit 1, original installed, on exit 1, original installed") and contains("off exit 1, candidate installed, on exit 1, candidate installed"))' failure.json
       - name: Check event layouts through the composite Action
         id: events
         uses: ./
@@ -39,39 +79,3 @@ jobs:
           jq -e '.status == "matched" and .compared == 1 and .total == 1' <<< "$LAYOUT"
           result=$(node cli.mjs events events.rs reader.json)
           [[ "$result" == *"1 of 1"* && "$result" != *undefined* ]]
-      - name: Install Agave for two local upgrade rules
-        working-directory: ${{ runner.temp }}
-        run: |
-          curl -fsSL --retry 3 https://github.com/anza-xyz/agave/releases/download/v4.5.2/solana-release-x86_64-unknown-linux-gnu.tar.bz2 -o runtime.tar.bz2
-          echo '57705a1dc97306cdf5c43026c0b4baaa99c3b4601fc07c40dd42abc0f38a3933  runtime.tar.bz2' | sha256sum -c -
-          tar -xjf runtime.tar.bz2 solana-release/bin/{solana,solana-keygen,solana-test-validator}
-          echo "$PWD/solana-release/bin" >> "$GITHUB_PATH"
-      - name: Install a larger Hello under both rules
-        id: runtime
-        uses: ./
-        with:
-          mode: verify
-          comment: "false"
-          install-sbf: "true"
-          working-directory: examples/hello
-          build-cmd: |
-            cargo build-sbf --arch v3 --tools-version v1.56 --sbf-out-dir target/small
-            cargo build-sbf --arch v3 --tools-version v1.56 --features big --sbf-out-dir target/big
-          so-path: target/big/draft_hello.so
-          report-path: runtime.json
-          verify-cmd: >-
-            node "$GITHUB_ACTION_PATH/cli.mjs" runtime target/small/draft_hello.so "$DRAFT_SO_PATH"
-            --test 'solana -u "$DRAFT_RPC_URL" -k "$ANCHOR_WALLET" program deploy "$DRAFT_SO_PATH" --program-id "$DRAFT_PROGRAM_ID" --use-rpc'
-      - name: Check the success and distinguish two commands that exited 1
-        working-directory: examples/hello
-        env:
-          RESULT: ${{ steps.runtime.outputs.verify-status }}
-        run: |
-          test "$RESULT" = passed
-          jq -e '.status == "passed" and (.summary | contains("off exit 0, candidate installed, on exit 0, candidate installed"))' runtime.json
-          upgrade='solana -u "$DRAFT_RPC_URL" -k "$ANCHOR_WALLET" program deploy "$DRAFT_SO_PATH" --program-id "$DRAFT_PROGRAM_ID" --use-rpc'
-          code=0
-          DRAFT_REPORT_PATH=failure.json node ../../cli.mjs runtime target/small/draft_hello.so target/big/draft_hello.so \
-            --base 'exit 1' --test "$upgrade && exit 1" || code=$?
-          test "$code" = 1
-          jq -e '.status == "failed" and (.summary | contains("off exit 1, original installed, on exit 1, original installed") and contains("off exit 1, candidate installed, on exit 1, candidate installed"))' failure.json

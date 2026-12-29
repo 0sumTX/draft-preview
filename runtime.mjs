@@ -9,6 +9,7 @@ import { dirname, join, sep } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { parseArgs } from "node:util";
 import { checkBinaryHash } from "./lib.mjs";
+import { runtimeReview } from "./runtime-review.mjs";
 import { DRAFT_REPORT_SCHEMA } from "./report.mjs";
 import { readWorkspaceFile } from "./program.mjs";
 
@@ -60,29 +61,13 @@ export async function targetGate(cluster, read = rpc) {
   }
 }
 
-function verdict({code,bytes}) {
-  if (code === 126 || code === 127 || code === null) return "unverified";
-  if (code !== 0) return "failed";
-  return bytes === "candidate installed" ? "installed" : "unverified";
-}
-
 export function result({pair,base,target,version,from,to,before,after,extensions = []}) {
   const state = target?.state;
-  const outcomes = pair.map(verdict);
-  const active = state === "on" ? outcomes[1] : state === "off" ? outcomes[0] : undefined;
-  const bothFailed = outcomes.every(x => x === "failed");
-  const missing = outcomes.includes("unverified") || base?.some(run => verdict(run) === "unverified");
-  const status = bothFailed || active === "failed" ? "failed" : missing || state === "unknown" ? "incomplete" :
-    outcomes.includes("failed") ? "changed" : "passed";
+  const runtime = {pair,base,target,before,after,extensions};
+  const {status,missing,headline,body} = runtimeReview(runtime);
   const rollout = target ? target.cluster + " · removal " +
     ({on:"active",off:"inactive",unknown:"unknown"}[state]) +
     (target.slot != null ? " at finalized slot " + target.slot : "") : "Offline · activation unchecked";
-  const headline = {
-    failed: bothFailed ? "Upgrade command failed under both rules" : "Upgrade command failed under the observed cluster rule",
-    incomplete: "Upgrade comparison incomplete",
-    changed: "Advisory · upgrade command failed only with removal " + (outcomes[1] === "failed" ? "on" : "off"),
-    passed: "Candidate installed the larger build under both rules",
-  }[status];
   const describe = ({code,bytes}) => (code === null ? "interrupted" : "exit " + code) + ", " + bytes;
   const rows = [...(base ? [["Reference",...base.map(describe)]] : []),["Candidate",...pair.map(describe)]];
   const summary = "SIMD-0685 · " + rollout + ". " +
@@ -92,13 +77,13 @@ export function result({pair,base,target,version,from,to,before,after,extensions
     " used ExtendProgram with removal off. Upgrade auto-resizes."
     : missing ? "Check the command and confirm it installs the candidate at the supplied ID."
     : "Checks the upgrade command and exact installed bytes only.";
-  const report = {schema:DRAFT_REPORT_SCHEMA,suite:"SIMD-0685",status,headline,summary:status === "passed" ? summary+" "+note : summary,
+  const report = {schema:DRAFT_REPORT_SCHEMA,suite:"SIMD-0685",runtime,status,headline,summary:status === "passed" ? summary+" "+note : summary,
     scope:scope+" · "+from.slice(0,12)+" → "+to.slice(0,12),binary_sha256:to,
     limitations:["Isolated local rule change. App behavior, governance and other cluster settings are untested."],
     findings:status === "passed" ? [] : [{severity:status === "failed" ? "error" : "warn",title:headline,detail:note}]};
-  const markdown = ["## Draft · " + headline,"", "SIMD-0685 · " + rollout, "", "| Upgrade command | Removal off | Removal on |",
+  const markdown = ["## Draft · " + headline,"",body,"","<details><summary>Command exits and installed bytes</summary>","", "| Upgrade command | Removal off | Removal on |",
     "| --- | --- | --- |", ...rows.map(row => "| " + row.join(" | ") + " |"), "",scope,
-    "", "SHA-256 · " + from.slice(0,12) + " → " + to.slice(0,12), "", note,report.limitations[0]].join("\n");
+    "", "SHA-256 · " + from.slice(0,12) + " → " + to.slice(0,12), "", note,report.limitations[0],"","</details>"].join("\n");
   // A public RPC outage alone cannot block a release or verify the rollout.
   return {report,markdown,exit:status === "failed" ? 1 : missing ? 2 : 0};
 }

@@ -875,6 +875,8 @@ function buildAgentGuidance(report, { kind, dr, drEval, verifyState, resolvedCas
 
   // Keep report-supplied commands and case names out of the copied instructions.
   return [
+    "<details><summary>Review with a coding agent</summary>",
+    "",
     "**Copy this prompt into your coding agent**",
     "",
     "```text",
@@ -886,6 +888,8 @@ function buildAgentGuidance(report, { kind, dr, drEval, verifyState, resolvedCas
     ...(report.prHeadSha ? [`PR head ${report.prHeadSha.slice(0, 7)}`] : []),
     report.prUrl ?? report.runUrl ?? "See the attached Draft result.",
     "```",
+    "",
+    "</details>",
   ].join("\n");
 }
 
@@ -1134,6 +1138,15 @@ export function formatComment(report) {
     drEval?.effectiveStatus === verifyState &&
     dr.reported_status === drEval?.effectiveStatus;
 
+  // A custom review cannot override an earlier failure or an unverified binary.
+  const runtime = canTrustReportText && drEval.binaryMatch === "matched" && !lite && !trace &&
+    !report.eventLayout && !coverageLoss && !resolvedCase &&
+    (kind !== "failed" || report.failedStage === "verify") && dr.runtime;
+  const previewOnly = kind === "deployed" && !dr && !trace && !report.eventLayout &&
+    !lite && effectiveVerify === "untested" && !coverageLoss && !unresolvedPrev;
+  const eventOnly = kind === "verify" && report.eventLayout?.status === "matched" &&
+    verifyState === "passed" && !dr && !lite && !hasVerifyCmd && !unresolvedPrev;
+
   // Measured verdict headline (never a subjective confidence score)
   let title;
   if (kind === "failed") {
@@ -1215,6 +1228,8 @@ export function formatComment(report) {
   } else {
     title = "## Draft · Preview live on devnet · behavior unchecked";
   }
+
+  if (runtime) title = "## Draft · " + runtime.headline;
 
   // Verdict lead (impact + continuity + scope/freshness)
   const leadParts = [];
@@ -1301,6 +1316,20 @@ export function formatComment(report) {
     }
   }
 
+  if (previewOnly) {
+    const action = report.canSimulate ? "Try the changed instruction in the preview" : "Run your client against the preview";
+    leadParts.splice(0,leadParts.length,
+      (onchain?.verified ? "The devnet program matches this build." : "The deployed bytes are unverified.") +
+      " No tests ran. " + action + " before merging.");
+  } else if (runtime) {
+    const deployment = kind === "deployed" ? leadParts.at(-1) : null;
+    leadParts.splice(0,leadParts.length,runtime.body);
+    if (deployment) leadParts.push("\n\n" + deployment);
+  } else if (eventOnly) {
+    leadParts.splice(0,leadParts.length,escapeMd(describeEvents(report.eventLayout)) +
+      " This checks field types and order. Emitting and decoding a real event still need a runtime test.");
+  }
+
   const examples = kind === "deployed" && report.previewUrl && report.canSimulate && Array.isArray(report.examples)
     ? report.examples.map(ex => `[${escapeMd(ex.label)}](${report.previewUrl}#idl?${ex.query})`)
     : [];
@@ -1310,10 +1339,7 @@ export function formatComment(report) {
     title = title.replace(/^## Draft · /, "## ");
     metaSub.push('<a href="https://0tx.io/draft"><img src="https://avatars.githubusercontent.com/in/6340175?s=40&amp;v=4" width="18" height="18" align="absmiddle" alt=""> Draft by 0txio</a>');
   }
-  if (!examples.length && kind === "deployed" && report.programId) {
-    metaSub.push(`Program [\`${report.programId}\`](${report.explorer})`);
-  }
-  if (dr?.scope && drEval?.binaryMatch !== "mismatch") metaSub.push(escapeMd(dr.scope));
+  if (!runtime && dr?.scope && drEval?.binaryMatch !== "mismatch") metaSub.push(escapeMd(dr.scope));
   if (kind === "deployed" && report.expiresAt) {
     metaSub.push(`Lease ends \`${fmtUtc(report.expiresAt)}\``);
   }
@@ -1327,7 +1353,7 @@ export function formatComment(report) {
     if (report.canSimulate) actions.push(`[Simulate](${report.previewUrl}#idl)`);
     actions.push(`[Verify result](${report.previewUrl}#verify)`);
   }
-  if (runLink) {
+  if (runLink && !runtime && !eventOnly && !previewOnly) {
     const replayLabel = kind === "failed" || dr?.reproduce?.command ? "Replay" : null;
     actions.push(replayLabel ? runActionLink(report, replayLabel) : runLink);
   }
@@ -1581,7 +1607,7 @@ export function formatComment(report) {
     out.push("", rollbackNote(report.rollbackReceipt, report.binarySha256));
   }
 
-  if (findings.length) {
+  if (findings.length && !(runtime && findings.length === 1 && findings[0].title === runtime.headline)) {
     const badge = { P0: "**[P0 · Blocking]**", P1: "**[P1 · Review]**", P2: "**[P2 · Note]**" };
     out.push("", "### Findings", "");
     findings.forEach((f, idx) => {
@@ -1589,11 +1615,20 @@ export function formatComment(report) {
     });
   }
 
-  out.push("", "### Evidence", "", "| Scope | Measured result |", "| --- | --- |", ...evidenceRows);
+  const compact = runtime || eventOnly || previewOnly;
+  if (compact) {
+    const label = runtime ? "Command exits and verification details" : eventOnly ? "Event check details" : "Build, verification and lease details";
+    out.push("", "<details><summary>" + label + "</summary>", "");
+    if (runtime) out.push(escapeMd(dr.summary), "", escapeMd(dr.scope), "");
+  } else {
+    out.push("", "### Evidence", "");
+  }
+  out.push("| Scope | Measured result |", "| --- | --- |", ...evidenceRows);
+  if (compact) out.push("", ...details, "", "</details>");
 
   out.push("", buildAgentGuidance(report, { kind, dr, drEval, verifyState, resolvedCase, unresolvedPrev, coverageLoss, diagnosis, contention }));
 
-  if (details.length) {
+  if (!compact && details.length) {
     out.push("", "<details>", "<summary>Build & lease details</summary>", "", ...details, "", "</details>");
   }
 

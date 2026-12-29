@@ -327,7 +327,10 @@ test("prioritizes introduced regressions and resolved fixes over existing baseli
   assert.equal(head.summary.existing_count, 1);
   assert.equal(head.findings.find((f) => f.id.startsWith("broad_error_assertion:")).regression, "existing");
 
+  // A synthetic refusal must never annotate the real CI run.
+  const log = t.mock.method(console, "log", () => {});
   const md = formatReceiptMarkdown(head, dir, true);
+  log.mock.restore();
   assert.match(md, /^### ⚠️ This PR /);
   assert.match(md, /<details>[\s\S]*Existing on baseline[\s\S]*existing observation/);
 
@@ -669,7 +672,7 @@ test("closeLease retries 409 deploy_in_progress and returns recovered SOL (strin
   assert.deepEqual(out, { status: "closed", recoveredSol: "0.084823075" });
 });
 
-test("one visible agent prompt includes the PR link and excludes PR-supplied instructions", () => {
+test("one collapsed agent prompt includes the PR link and excludes PR-supplied instructions", () => {
   const body = formatComment({
     kind: "failed", failedStage: "verify",
     prUrl: "https://github.com/org/repo/pull/7",
@@ -681,7 +684,9 @@ test("one visible agent prompt includes the PR link and excludes PR-supplied ins
     },
   });
   const visible = body.split("<details>")[0];
-  const prompts = [...visible.matchAll(/\*\*Copy this prompt into your coding agent\*\*\n\n```text\n([\s\S]*?)\n```/g)];
+  assert.doesNotMatch(visible,/Copy this prompt|Make no edits/);
+  assert.match(body,/<details><summary>Review with a coding agent<\/summary>/);
+  const prompts = [...body.matchAll(/\*\*Copy this prompt into your coding agent\*\*\n\n```text\n([\s\S]*?)\n```/g)];
   assert.equal(prompts.length, 1);
   const prompt = prompts[0][1];
   assert.match(prompt, /https:\/\/github.com\/org\/repo\/pull\/7/);
@@ -698,6 +703,16 @@ test("one visible agent prompt includes the PR link and excludes PR-supplied ins
   for (const value of [LEASE.program_id, "d".repeat(64)]) {
     assert.ok(demo.includes(`\n\n\`\`\`text\n${value}\n\`\`\`\n`));
   }
+});
+
+test("a preview without tests leads with what to try and keeps the full ID in the details", () => {
+  const body = formatComment({kind:"deployed",programId:LEASE.program_id,changed:true,
+    previewUrl:"https://0tx.io/draft/p/example",canSimulate:true,onchainVerification:{verified:true}});
+  const top = body.split("<details>")[0].split("\n").slice(2).join("\n");
+  assert.match(top,/No tests ran.*Try the changed instruction/);
+  assert.match(top,/Try preview/);
+  assert.ok(!top.includes(LEASE.program_id));
+  assert.match(body, /Build, verification and lease details[\s\S]*Program ID/);
 });
 
 test("App reviews keep the byline visible when GitHub covers the author row", () => {

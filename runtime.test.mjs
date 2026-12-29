@@ -127,7 +127,7 @@ test("the PR shows measured extension evidence and never infers it from an exit 
     const body = formatComment({kind:"verify",draftReport:parseDraftReport(report).report,
       binarySha256:meta.to,verifyCmdRan:true,verifyCmdOk:true});
     assert.match(body,/SIMD-0685.*inactive at finalized slot 456/);
-    assert.equal(body.includes("used ExtendProgram"),extended);
+    assert.equal(body.includes("used `ExtendProgram`"),extended);
   }
 });
 
@@ -164,4 +164,41 @@ test("a reference failure is visible alongside a successful candidate without cl
   assert.match(markdown,/4\.5\.2/);
   assert.match(markdown,/bbbbbbbbbbbb/);
   assert.doesNotMatch(markdown,/outage|safe to deploy/i);
+});
+
+test("the review shows which command still installs a larger build when ExtendProgram is disabled", () => {
+  const {report,markdown} = result({...meta,pair:[ok,ok],base:[ok,failed],extensions:["Reference"]});
+  const parsed = parseDraftReport(report).report;
+  const review = formatComment({kind:"verify",draftReport:parsed,binarySha256:meta.to,verifyCmdRan:true,verifyCmdOk:true});
+  for (const text of [review,markdown]) {
+    const top=text.split("<details>")[0];
+    assert.match(top,/proposed upgrade works without .*ExtendProgram/i);
+    assert.match(top,/15,000.*30,000/);
+    assert.match(top,/Reference.*Installed.*Failed.*original/);
+    assert.match(top,/Proposed.*Installed.*Installed/);
+    assert.match(top,/activation unchecked/i);
+    assert.doesNotMatch(top,/exit 0|Copy this prompt|Evidence|Deployment skipped|SHA-256/);
+  }
+  const mismatch=formatComment({kind:"verify",draftReport:parsed,binarySha256:meta.from,verifyCmdRan:true,verifyCmdOk:true});
+  assert.doesNotMatch(mismatch,/proposed upgrade works/i);
+  assert.match(mismatch,/mismatch/);
+});
+
+test("the first screen distinguishes a future risk from a failure under the observed rule", () => {
+  for (const [state,pattern] of [["off",/Advisory/],["on",/failed under.*devnet/i],["unknown",/activation unknown/i]]) {
+    const {report,exit}=review([ok,failed],state);
+    const body=formatComment({kind:exit?"failed":"verify",failedStage:exit?"verify":undefined,
+      draftReport:parseDraftReport(report).report,binarySha256:meta.to,verifyCmdRan:true,verifyCmdOk:!exit});
+    const top=body.split("<details>")[0];
+    assert.match(top,pattern);
+    assert.match(top,/ExtendProgram/);
+    assert.doesNotMatch(top,/used ExtendProgram/);
+  }
+});
+
+test("malformed or contradictory runtime evidence cannot supply a passing review", () => {
+  const {report}=review([ok,ok],"off");
+  for (const edit of [{pair:[ok,failed]},{target:{cluster:"[example](bad)",state:"on",slot:1}},{pair:[ok,{code:0,bytes:"<img>"}]}]) {
+    assert.equal(parseDraftReport({...report,runtime:{...report.runtime,...edit}}).ok,false);
+  }
 });
