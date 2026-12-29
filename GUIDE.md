@@ -20,10 +20,17 @@ Run `npx 0tx --version` or `npx 0tx -v` to see the installed version. The downlo
 | --- | --- |
 | `solana program extend` | If `ExtendProgram` is disabled, this step can fail before the new build is installed. Check [automatic resizing and removal](https://solana.com/upgrades/simpler-program-deploys) separately. |
 | `solana program deploy` or a CLI version | Run `solana --version` inside the release job. Rehearse that exact command with a larger build. |
-| `maxSupportedTransactionVersion` set to 0 or 1 in JS or TypeScript | If this reader will receive [v2 transactions](https://solana.com/upgrades/post-quantum-transaction-signing), replay a v2 response through it. Raising the limit alone cannot prove decoding. |
+| `maxSupportedTransactionVersion: 0` in JS or TypeScript | [v1 transactions](https://solana.com/upgrades/larger-transaction-sizes) are live on devnet and mainnet (SIMD-0385). A v0 limit can reject a v1 read with RPC error `-32015`. Test the reader with a limit of 1 on both versions. |
+| `maxSupportedTransactionVersion: 1` in JS or TypeScript | [v2 transactions](https://solana.com/upgrades/post-quantum-transaction-signing) are in development (SIMD-0759). Replay a v2 response before raising the limit. The scan cannot check decoding or cluster activation. |
 | A program in `target/deploy/*.so` | Confirm the release build uses sBPF v3 or later for Draft uploads. A header alone cannot establish that the program runs. |
 
 **No matches?** Confirm which CLI ships the release. A source scan leaves runtime compatibility open. [Rehearse your upgrade](#rehearse-a-solana-rule-change) to see which bytes get installed.
+
+### When a transaction lands but the logs disappear
+
+Draft flagged a v0 limit on our preview page. We tested its `getTransaction` request with the first v0 and first v1 transaction from [devnet slot 538551047](https://explorer.solana.com/block/538551047?cluster=devnet). With a limit of 0, the v0 logs appeared and the v1 read returned `-32015`. With a limit of 1, both showed logs and fees.
+
+To check your reader, keep the signatures and RPC endpoint fixed and change only the limit. Verify the fields your app displays. A reader that only fetches its own v0 transactions may need no change. Draft finds the literal setting offline. It does not fetch or replay transactions during a scan.
 
 ### See a recorded upgrade
 

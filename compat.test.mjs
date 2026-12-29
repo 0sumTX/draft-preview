@@ -75,6 +75,49 @@ test("a fresh checkout gets actionable file and line evidence without executing 
   assert.equal(existsSync(join(cwd,"SHOULD_NOT_EXIST")),false);
 });
 
+test("a v0 RPC limit flags a v1 read failure without claiming a transaction failed",t=>{
+  const {init,write,run}=fixture(t);
+  init();
+  write("viewer.ts", 'rpc("getTransaction", [sig, {\n  maxSupportedTransactionVersion: 0,\n}]);');
+  const {status,stdout}=run();
+  assert.equal(status,0);
+  assert.match(stdout,/v1.*SIMD-0385/);
+  assert.match(stdout,/viewer\.ts:2 · RPC limit v0/);
+  assert.match(stdout,/-32015/);
+  assert.match(stdout,/maxSupportedTransactionVersion: 1/);
+  assert.doesNotMatch(stdout,/SIMD-0759|No matching|transaction failed|confirmed failure/i);
+});
+
+test("v1 limits get a separate v2 advisory and cannot crowd out a v0 match",t=>{
+  const {init,write,run}=fixture(t);
+  init();
+  write("batch.js",'const config = {"maxSupportedTransactionVersion": 1};\n'.repeat(9));
+  const {stdout}=run();
+  assert.match(stdout,/v2.*SIMD-0759/);
+  assert.match(stdout,/Additional matches omitted/);
+  assert.doesNotMatch(stdout,/SIMD-0385|-32015|No matching/);
+  write("viewer.ts","const config = {maxSupportedTransactionVersion: 0};");
+  const mixed=run().stdout;
+  assert.match(mixed,/SIMD-0385[\s\S]*viewer\.ts:1[\s\S]*SIMD-0759[\s\S]*batch\.js:1/);
+  assert.equal(mixed.match(/viewer\.ts:1/g)?.length,1);
+});
+
+test("reader hints skip quoted examples and trailing comments but keep real options on the same line",t=>{
+  const {init,write,run}=fixture(t);
+  init();
+  write("examples.ts",[
+    'const sample = "reader({maxSupportedTransactionVersion: 0})";',
+    "const sample2 = '{\"maxSupportedTransactionVersion\": 1}';",
+    'const sample3 = `{maxSupportedTransactionVersion: 0}`;',
+    'const example = {}; // example({maxSupportedTransactionVersion: 1})',
+    'rpc("getTransaction", {maxSupportedTransactionVersion: 1}); rpc("getBlock", {"maxSupportedTransactionVersion": 0});',
+  ].join("\n"));
+  const {stdout}=run();
+  assert.doesNotMatch(stdout,/examples\.ts:[1-4]/);
+  assert.match(stdout,/examples\.ts:5 · RPC limit v0/);
+  assert.match(stdout,/examples\.ts:5 · RPC limit v1/);
+});
+
 test("the control skips comments, ignored files, links, unrelated versions and runtime expressions",t=>{
   const {init,write,run,cwd}=fixture(t);
   init();

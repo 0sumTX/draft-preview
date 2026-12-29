@@ -14,6 +14,8 @@ Draft points to deploy commands, CLI versions and transaction readers worth chec
 
 **Found a deploy step?** Run `solana --version` in that job. The version you have locally can differ from the one that ships your program. [See what the scan covers](GUIDE.md#check-a-checkout).
 
+**Missing transaction logs?** A v1 transaction can land even when the app reading it gets an RPC error. [See how we checked Draft’s own viewer](GUIDE.md#when-a-transaction-lands-but-the-logs-disappear).
+
 ## Same upgrade. Different CLI.
 
 With `ExtendProgram` disabled on a local validator, Solana CLI **4.4.2 left the old build in place**. CLI **4.5.2 installed the upgrade**. Draft checked the bytes after each attempt.

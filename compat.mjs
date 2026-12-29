@@ -83,8 +83,12 @@ function inspect(file, source, add, pins) {
         continue;
       }
       if (line.startsWith("//")) continue;
-      const cap = line.match(/(?:^|[{,])\s*["']?maxSupportedTransactionVersion["']?\s*:\s*([01])\s*(?=[,}]|$)/);
-      if (cap) add("readers",file + ":" + (index+1) + " · RPC limit v" + cap[1] + " (maxSupportedTransactionVersion)");
+      if (!line.includes("maxSupportedTransactionVersion")) continue;
+      // Consume quoted examples and inline comments before scanning the next property.
+      const tokens = /(?:^|[{,])\s*["']?maxSupportedTransactionVersion["']?\s*:\s*([01])\s*(?=[,}]|$)|\/\/.*|\/\*.*?\*\/|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`/g;
+      for (const [,cap] of line.matchAll(tokens)) {
+        if (cap) add(cap === "0" ? "v0Readers" : "v1Readers",file + ":" + (index+1) + " · RPC limit v" + cap + " (maxSupportedTransactionVersion)");
+      }
       continue;
     }
     if (!line || line.startsWith("#")) continue;
@@ -138,7 +142,7 @@ export function compat(args) {
   }
 
   const builds = "target/deploy";
-  const results = {deploy:[],commands:[],readers:[],builds:[],buildRisks:[]};
+  const results = {deploy:[],commands:[],v0Readers:[],v1Readers:[],builds:[],buildRisks:[]};
   const pins = new Map();
   let skipped = 0, count = 0, total = 0, risks = 0;
   try {
@@ -203,8 +207,11 @@ export function compat(args) {
   const growth = failedPins.concat(results.deploy,results.commands,otherPins);
   section("Program upgrades · SIMD-0685",growth,
     "\n" + versionCheck + " Check automatic resizing.\nRehearse a larger build with and without ExtendProgram.\n" + guide);
-  section("Transaction readers · SIMD-0759",results.readers,
-    "Expect v2 transactions? Replay a v2 response through this reader before raising the limit.");
+  section("v1 transaction reads can fail today · SIMD-0385",results.v0Readers,
+    "A v1 transaction can land while a v0 reader gets RPC error -32015.\n" +
+    "Test maxSupportedTransactionVersion: 1 with both v0 and v1 responses.");
+  section("v2 transactions · In development · SIMD-0759",results.v1Readers,
+    "Expect v2 transactions? Replay a v2 response before raising the limit.");
   section("Program headers · target/deploy",results.buildRisks.concat(results.builds));
   if (!count) output.push("", "No supported files checked. Run from your Solana project root.",
     "Draft looks for scripts, configuration, JS/TS readers and target/deploy/*.so.");
