@@ -22,8 +22,8 @@ jobs:
       - run: node --check lib.mjs && node --check index.mjs && node --check litesvm.mjs && node --check cli.mjs && node --check report.mjs && node --test *.test.mjs
       - name: Review local hints and the recorded demo before installing Agave
         run: |
-          node cli.mjs compat
-          node cli.mjs compat --demo
+          node cli.mjs preflight
+          node cli.mjs preflight --demo
       - name: Install Agave for two local upgrade rules
         working-directory: ${{ runner.temp }}
         run: |

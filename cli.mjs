@@ -1,12 +1,12 @@
 #!/usr/bin/env node
 /**
  * Zero-dependency CLI for 0tx.io/draft:
- *   npx github:0sumTX/draft-preview deploy <file.so> [--build "<cmd>"] [--idl <idl.json>] [--max-bytes <n>] [--lease .draft-lease.json]
- *   npx github:0sumTX/draft-preview idl <idl.json>
- *   npx github:0sumTX/draft-preview fund-tester <devnet_pubkey>
- *   npx github:0sumTX/draft-preview extend
- *   npx github:0sumTX/draft-preview status
- *   npx github:0sumTX/draft-preview close
+ *   npx 0tx deploy <file.so> [--build "<cmd>"] [--idl <idl.json>] [--max-bytes <n>] [--lease .draft-lease.json]
+ *   npx 0tx idl <idl.json>
+ *   npx 0tx fund-tester <devnet_pubkey>
+ *   npx 0tx extend
+ *   npx 0tx status
+ *   npx 0tx close
  */
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
@@ -30,8 +30,8 @@ const USAGE = `Draft by 0tx · Solana releases and devnet previews
 https://0tx.io/draft
 
 Check a release
-  compat                    Find deploy commands, CLI versions and RPC limits
-  compat --demo             Compare six recorded local upgrades
+  preflight                 Find deploy commands, CLI versions and RPC limits
+  preflight --demo          Compare six recorded local upgrades
   runtime <old.so> <new.so> Test a larger upgrade locally with and without ExtendProgram
     --workflow "<name>"     Start a named set of commands. Repeat for up to eight workflows
     --test "<cmd>"          Required local upgrade command for this workflow
@@ -123,7 +123,7 @@ function printHint(hint) {
 
 async function main() {
   const rawArgs = process.argv.slice(2);
-  if (rawArgs[0] === "compat") {
+  if (rawArgs[0] === "preflight" || rawArgs[0] === "compat") {
     try {
       const { compat } = await import("./compat.mjs");
       console.log(compat(rawArgs.slice(1)));

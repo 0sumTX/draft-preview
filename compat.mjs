@@ -5,8 +5,8 @@ import { join } from "node:path";
 import { compareCommands, comparisonLabels, installCell } from "./runtime-review.mjs";
 
 const demoUrl = "https://github.com/0sumTX/draft-preview/actions/runs/52610443317";
-const guide = "https://github.com/0sumTX/draft-preview/blob/v1.13.0/GUIDE.md#rehearse-a-solana-rule-change";
-const check = "npx --yes github:0sumTX/draft-preview compat";
+const guide = "https://github.com/0sumTX/draft-preview/blob/v1.14.0/GUIDE.md#rehearse-a-solana-rule-change";
+const check = "npx 0tx preflight";
 const demoHelp = "See the same upgrade on two CLIs · Recorded demo\n  " + check + " --demo";
 
 function demo() {
@@ -114,7 +114,7 @@ export function compat(args) {
     "", "To test an upgrade on a local validator, use runtime.",
     guide,
   ].join("\n");
-  if (args.length) throw new Error("Use compat to check your repo or compat --demo to see a recorded upgrade.");
+  if (args.length) throw new Error(`Use ${check} to check your repo or ${check} --demo to see a recorded upgrade.`);
   const root = realpathSync(process.cwd());
   let files;
   try {

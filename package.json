@@ -1,10 +1,11 @@
 {
-  "name": "draft-preview",
-  "version": "1.13.0",
+  "name": "0tx",
+  "version": "1.14.0",
   "description": "Check Solana release scripts, rehearse upgrades locally and share live devnet previews on pull requests.",
   "type": "module",
   "license": "MIT",
   "bin": {
+    "0tx": "./cli.mjs",
     "draft-preview": "./cli.mjs",
     "0tx-draft": "./cli.mjs"
   },

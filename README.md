@@ -7,7 +7,7 @@ Check a Solana release before you ship. Rehearse an upgrade locally or give revi
 Run this from the root of a Solana Git repo with Node.js 20 or later.
 
 ```sh
-npx --yes github:0sumTX/draft-preview compat
+npx 0tx preflight
 ```
 
 Draft points to deploy commands, CLI versions and transaction readers worth checking. If you have a local build, it reads the sBPF version too. Your files stay local. No wallet, build or validator required.
@@ -21,7 +21,7 @@ With `ExtendProgram` disabled on a local validator, Solana CLI **4.4.2 left the 
 See the recorded results anywhere, even outside a repo.
 
 ```sh
-npx --yes github:0sumTX/draft-preview compat --demo
+npx 0tx preflight --demo
 ```
 
 [See all six runs](examples/hello/) · [Rehearse your own upgrade](GUIDE.md#rehearse-a-solana-rule-change) · [Compare two release commands](GUIDE.md#compare-release-commands)
@@ -33,7 +33,7 @@ npx --yes github:0sumTX/draft-preview compat --demo
 Give reviewers a link to try your program on devnet. No wallet, SOL or repository secrets required.
 
 ```sh
-npx github:0sumTX/draft-preview init
+npx 0tx init
 ```
 
 Commit the workflow and open a pull request from the same repo. Push a fix and Draft updates the preview at the same address.

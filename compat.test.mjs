@@ -7,20 +7,38 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
 const cli = fileURLToPath(new URL("./cli.mjs",import.meta.url));
-const check = "npx --yes github:0sumTX/draft-preview compat";
+const check = "npx 0tx preflight";
 function fixture(t) {
   const cwd = mkdtempSync(join(tmpdir(),"draft-compat-"));
   t.after(()=>rmSync(cwd,{recursive:true,force:true}));
-  const run = (...args) => spawnSync(process.execPath,[cli,"compat",...args],{cwd,encoding:"utf8",env:{PATH:process.env.PATH}});
+  const run = (...args) => spawnSync(process.execPath,[cli,"preflight",...args],{cwd,encoding:"utf8",env:{PATH:process.env.PATH}});
   const write = (name,contents) => writeFileSync(join(cwd,name),contents);
   return {cwd,run,write,init:()=>execFileSync("git",["init","-q"],{cwd})};
 }
+
+test("0tx preflight keeps the existing compat command working", t=>{
+  const {cwd,run,write,init}=fixture(t);
+  init();
+  write("release.sh","solana -um program extend Program 10");
+  for (const args of [[],["--demo"]]) {
+    const legacy=execFileSync(process.execPath,[cli,"compat",...args],{cwd,encoding:"utf8"});
+    const current=run(...args);
+    assert.equal(current.status,0,current.stderr);
+    assert.equal(current.stdout,legacy);
+  }
+  const pkg=JSON.parse(readFileSync(new URL("package.json",import.meta.url)));
+  assert.equal(pkg.name,"0tx");
+  for (const alias of ["0tx","draft-preview","0tx-draft"]) assert.equal(pkg.bin[alias],"./cli.mjs");
+});
 
 test("the docs, help and first run agree on the public commands",t=>{
   for (const file of ["README.md","GUIDE.md","SKILL.md","compat.mjs","cli.mjs"]) {
     const text = readFileSync(new URL(file,import.meta.url),"utf8");
     assert.doesNotMatch(text,/(?:#|@)test\/runtime-|test branch/i,file);
-    if (file.endsWith(".md")) assert.ok(text.includes(check),file);
+    if (file.endsWith(".md")) {
+      assert.ok(text.includes(check),file);
+      assert.doesNotMatch(text,/npx (?:--yes )?github:0sumTX\/draft-preview/,file);
+    }
   }
   const {init,run}=fixture(t);
   const help=run("--help");
@@ -139,7 +157,7 @@ test("unrelated commands and comments stay quiet and a no-match review offers a 
   assert.doesNotMatch(stdout,/release\.sh|Program upgrades|If ExtendProgram is disabled/);
   assert.match(stdout,/No matching risk patterns.*Runtime compatibility remains untested/);
   assert.match(stdout,/solana --version.*release job/);
-  assert.match(stdout,/recorded.*\n\s*npx --yes .* compat --demo/i);
+  assert.match(stdout,/recorded.*\n\s*npx 0tx preflight --demo/i);
 });
 
 test("a checkout without supported files distinguishes zero coverage from no matches",t=>{
@@ -148,7 +166,7 @@ test("a checkout without supported files distinguishes zero coverage from no mat
   const {stdout}=run();
   assert.match(stdout,/No supported files checked.*project root/);
   assert.doesNotMatch(stdout,/No matching risk patterns/);
-  assert.match(stdout,/npx --yes .* compat --demo/);
+  assert.match(stdout,/npx 0tx preflight --demo/);
 });
 
 test("recognize common CLI pin names and installer commands without extrapolating from tested versions",t=>{
@@ -198,7 +216,7 @@ test("a recorded demo works outside Git and never claims to have tested this che
   assert.match(stdout,/activation unchecked/i);
   assert.equal(run("--fake").status,2);
   assert.equal(run("--demo","--extra").status,2);
-  assert.match(run().stderr,/compat --demo/);
+  assert.match(run().stderr,/preflight --demo/);
 });
 
 test("configuration pins stay useful without assuming an untested CLI has the same behavior",t=>{

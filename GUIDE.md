@@ -11,7 +11,7 @@ Check your release scripts, rehearse a Solana upgrade or add a live devnet previ
 From the root of your Git repo, run the following with Node.js 20 or later.
 
 ```sh
-npx --yes github:0sumTX/draft-preview compat
+npx 0tx preflight
 ```
 
 The download needs network access. The scan stays local. Draft reads source files and build headers without running your scripts, uploading files, connecting to a cluster or changing the checkout. Exit 0 means the scan ran. Invalid arguments or a failed Git listing return 2.
@@ -28,7 +28,7 @@ The download needs network access. The scan stays local. Draft reads source file
 ### See a recorded upgrade
 
 ```sh
-npx --yes github:0sumTX/draft-preview compat --demo
+npx 0tx preflight --demo
 ```
 
 This displays [six recorded local runs](examples/hello/) without reading your repo. With automatic resizing enabled and `ExtendProgram` disabled, the default deploy on CLI 4.4.2 left the original build in place. Using `--no-auto-extend` on 4.4.2 or switching to 4.5.2 installed the larger build. [Anza changed the CLI](https://github.com/anza-xyz/agave/pull/15899) to skip the extra extension when automatic resizing is active. [A separate comparison](https://github.com/0sumTX/draft-preview/actions/runs/52618004898) reproduced the default failure on 4.3.2.
@@ -48,7 +48,7 @@ Templates, comments and unused files can produce misleading matches. Wrappers an
 Use an isolated runner with Agave 4.5.2. Both trusted scripts must use [Draft’s temporary validator and authority](#rehearse-a-solana-rule-change).
 
 ```sh
-npx --yes github:0sumTX/draft-preview runtime old.so larger.so \
+npx 0tx runtime old.so larger.so \
   --base 'bash ci/previous-upgrade.sh' --test 'bash ci/upgrade.sh' --fail-on-regression
 ```
 
@@ -66,11 +66,11 @@ Check both the exit code and the installed bytes. A command can fail after insta
 
 **To block new regressions**, pass `--fail-on-regression` and a `--base` for each workflow. A new local regression exits 1 even if the rule is inactive or activation is unchecked. Without the flag, a failure limited to an unobserved rule can remain advisory. Failures under both rules or the observed active rule still fail. Incomplete command evidence exits 2 unless a failure takes precedence.
 
-For GitHub Actions, use `0sumTX/draft-preview@v1.13.0` and put the same flags in the `runtime` command in `verify-cmd`.
+For GitHub Actions, use `0sumTX/draft-preview@v1.14.0` and put the same flags in the `runtime` command in `verify-cmd`.
 
 ## Install the workflow
 
-Run `npx github:0sumTX/draft-preview init` in your repo with Node.js 20 or later. Commit `.github/workflows/draft-preview.yml` and open a pull request from a branch in the same repo.
+Run `npx 0tx init` in your repo with Node.js 20 or later. Commit `.github/workflows/draft-preview.yml` and open a pull request from a branch in the same repo.
 
 You can also select **GitHub.com** on the [Draft setup page](https://0tx.io/draft#github) or paste this workflow into `.github/workflows/draft-preview.yml`.
 
@@ -179,7 +179,7 @@ Check whether a candidate program and a consumer still agree on the events the c
 From the application workspace, run the CLI with Node.js 20+. The comparison runs locally. The first invocation of `npx` downloads Draft.
 
 ```sh
-npx github:0sumTX/draft-preview events programs/market/src/events.rs client/idl/market.json
+npx 0tx events programs/market/src/events.rs client/idl/market.json
 ```
 
 For GitHub Actions, add this step after checkout. Adjust both paths relative to `working-directory`. Use the direct Action from v1.11.0 onward. The reusable preview workflow does not accept these inputs.
@@ -265,7 +265,7 @@ If you require positive evidence in CI, check that the Action output `verify-sta
 **PR review.** Use a trusted same-repo job after checkout with Agave already on `PATH`. The existing [report contract](#structured-report-contract-0txdraftreportv1) puts the result in the Draft review. Use a fresh report filename inside the workspace. Use `comment: false` for a job summary only. The standalone CLI also writes a GitHub step summary when no report path is set.
 
 ```yaml
-- uses: 0sumTX/draft-preview@v1.13.0
+- uses: 0sumTX/draft-preview@v1.14.0
   with:
     mode: verify
     so-path: larger.so
@@ -469,7 +469,7 @@ For Rust Cargo workspaces using crates.io LiteSVM (`0.11`–`0.18+`), set `lites
 Run locally without a lease:
 
 ```sh
-npx github:0sumTX/draft-preview litesvm --strict --so target/deploy/my_program.so --receipt receipt.json
+npx 0tx litesvm --strict --so target/deploy/my_program.so --receipt receipt.json
 ```
 
 ## Review RPC tests on a fork PR (`mode: check`)
@@ -492,7 +492,7 @@ jobs:
           mode: check
 ```
 
-Keep this privileged workflow strictly separate from build/deploy workflows. Draft reads changed JS/TS test files through the GitHub API as text, verifies the TypeScript 5.9.3 parser SHA-256, and updates its own dedicated comment (`<!-- 0tx-draft-test-check -->`). Run locally on a fork branch with `npx github:0sumTX/draft-preview check --base upstream/main --repo owner/fork`.
+Keep this privileged workflow strictly separate from build/deploy workflows. Draft reads changed JS/TS test files through the GitHub API as text, verifies the TypeScript 5.9.3 parser SHA-256, and updates its own dedicated comment (`<!-- 0tx-draft-test-check -->`). Run locally on a fork branch with `npx 0tx check --base upstream/main --repo owner/fork`.
 
 ## What reviewers see
 
@@ -590,26 +590,26 @@ For deployment costs, compare `binary-bytes` (including `padding-bytes`) with `l
 
 ```sh
 # Deploy or upgrade in place (saves lease credential to .draft-lease.json)
-npx github:0sumTX/draft-preview deploy target/deploy/my_program.so --build "cargo build-sbf --tools-version v1.56 --arch v3"
+npx 0tx deploy target/deploy/my_program.so --build "cargo build-sbf --tools-version v1.56 --arch v3"
 
 # Verify live on-chain devnet ProgramData SHA-256 against the active lease
-npx github:0sumTX/draft-preview verify
+npx 0tx verify
 
 # Host Anchor/Codama IDL or LiteSVM receipt on the preview page
-npx github:0sumTX/draft-preview idl target/idl/my_program.json
-npx github:0sumTX/draft-preview receipt target/receipt.json
+npx 0tx idl target/idl/my_program.json
+npx 0tx receipt target/receipt.json
 
 # Run LiteSVM execution & binary check locally
-npx github:0sumTX/draft-preview litesvm --strict --so target/deploy/my_program.so --receipt receipt.json
+npx 0tx litesvm --strict --so target/deploy/my_program.so --receipt receipt.json
 
 # Request one devnet drip for a deployed lease, subject to Drip limits
-npx github:0sumTX/draft-preview fund-tester <devnet-wallet-address>
+npx 0tx fund-tester <devnet-wallet-address>
 
 # Close early to reclaim rent
-npx github:0sumTX/draft-preview close
+npx 0tx close
 
 # Only for an eligible Action lease with its own credential file
-npx github:0sumTX/draft-preview extend --lease /path/to/action-lease.json
+npx 0tx extend --lease /path/to/action-lease.json
 ```
 
 ## Project analytics
