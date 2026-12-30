@@ -5,7 +5,7 @@ description: Review Solana release scripts, compare local upgrades and create li
 
 # Draft
 
-**Check a release.** Run `npx 0tx preflight` from the project root. Report the file and line, what could fail and the next check. Verify the CLI with `solana --version` in the release job. Quote the snapshot date and networks with SIMD status. A partial rollout has active and pending steps. A proposal carries no activation guarantee. A scan cannot confirm current activation, establish a runtime failure or clear a release. Note any skipped files. Use `npx 0tx preflight --demo` only for recorded results.
+**Check a release.** Run `npx @0tx/cli preflight` from the project root. Report the file and line, what could fail and the next check. Verify the CLI with `solana --version` in the release job. Quote the snapshot date and networks with SIMD status. A partial rollout has active and pending steps. A proposal carries no activation guarantee. A scan cannot confirm current activation, establish a runtime failure or clear a release. Note any skipped files. Use `npx @0tx/cli preflight --demo` only for recorded results.
 
 **Check rent and transaction builders.** Compare fixed rent estimates with `getMinimumBalanceForRentExemption` for the same data length on the target cluster (SIMD-0437). Preserve any intended margin. Report v0 construction as an advisory about proposed removal (SIMD-0741). Test a v1 equivalent with addresses inlined and preserve historical v0 decoding. The scan verifies neither submission nor activation.
 
@@ -19,7 +19,7 @@ Deploy, verify on-chain, and review Solana sBPF v3+ programs on devnet with **0 
 
 ## GitHub Actions (one canonical Action: `0sumTX/draft-preview@v1`)
 
-For one Solana Rust program, run `npx 0tx init` in the repository or [add Draft from GitHub](https://0tx.io/draft#github). Commit `.github/workflows/draft-preview.yml`. The [reusable workflow](https://github.com/0sumTX/draft-preview/blob/v1/draft-preview.yml) handles installation, program discovery, the program ID, sBPF v3 builds, public devnet deployment, on-chain verification and the PR comment. It reuses encrypted lease state via GitHub OIDC, attempts eligible renewals on updates and closes on PR close. No account or repository secret required. Forks and Dependabot are skipped. A private repository still produces a public devnet preview.
+For one Solana Rust program, run `npx @0tx/cli init` in the repository or [add Draft from GitHub](https://0tx.io/draft#github). Commit `.github/workflows/draft-preview.yml`. The [reusable workflow](https://github.com/0sumTX/draft-preview/blob/v1/draft-preview.yml) handles installation, program discovery, the program ID, sBPF v3 builds, public devnet deployment, on-chain verification and the PR comment. It reuses encrypted lease state via GitHub OIDC, attempts eligible renewals on updates and closes on PR close. No account or repository secret required. Forks and Dependabot are skipped. A private repository still produces a public devnet preview.
 
 ```yaml
 name: Draft preview
@@ -46,9 +46,9 @@ Check `expires-at`, `free-extensions-remaining` and `next-extension-at`. A deplo
 
 ### Opt-in capabilities
 
-- **[Runtime compatibility](GUIDE.md#rehearse-a-solana-rule-change).** Run `npx 0tx runtime old.so larger.so --test 'bash upgrade.sh'` with trusted local commands and Agave 4.5.2. For several paths, repeat `--workflow "Name" --test "command"` with an optional `--base` per group. Use `--balance-sol 3` to set the local payer balance. Each command must use `DRAFT_RPC_URL` and confirm the upgrade. Report each workflow's exit and installed bytes. Keep [client-reported reasons](GUIDE.md#check-several-upgrade-paths) separate from confirmed balances. Use `--cluster devnet` or `--cluster mainnet-beta` for a read-only check of finalized activation. A zero exit can include an advisory or an unknown rollout. Look for `verify-status: passed` for a complete pass.
+- **[Runtime compatibility](GUIDE.md#rehearse-a-solana-rule-change).** Run `npx @0tx/cli runtime old.so larger.so --test 'bash upgrade.sh'` with trusted local commands and Agave 4.5.2. For several paths, repeat `--workflow "Name" --test "command"` with an optional `--base` per group. Use `--balance-sol 3` to set the local payer balance. Each command must use `DRAFT_RPC_URL` and confirm the upgrade. Report each workflow's exit and installed bytes. Keep [client-reported reasons](GUIDE.md#check-several-upgrade-paths) separate from confirmed balances. Use `--cluster devnet` or `--cluster mainnet-beta` for a read-only check of finalized activation. A zero exit can include an advisory or an unknown rollout. Look for `verify-status: passed` for a complete pass.
 
-- **[Anchor event layouts](GUIDE.md#compare-anchor-event-layouts).** Run `npx 0tx events <events.rs|fresh-program.json> <reader.json>` in the application workspace or set `event-source` and `reader-idl` on the direct Action from v1.11.0 onward. Use the exact IDL the consumer loads. Report the first difference or incomplete comparison. A match covers the declared layouts only. Runtime decoding requires a separate test.
+- **[Anchor event layouts](GUIDE.md#compare-anchor-event-layouts).** Run `npx @0tx/cli events <events.rs|fresh-program.json> <reader.json>` in the application workspace or set `event-source` and `reader-idl` on the direct Action from v1.11.0 onward. Use the exact IDL the consumer loads. Report the first difference or incomplete comparison. A match covers the declared layouts only. Runtime decoding requires a separate test.
 
 - **Anchor programs:** substitute `DRAFT_PROGRAM_ID` into `declare_id!` and `[programs.devnet]` in `Anchor.toml`, then build the crate with `cargo build-sbf` ([Anchor example](https://github.com/0sumTX/draft-preview/blob/main/GUIDE.md#anchor-programs)).
 - **Interactive simulation & prefilled examples:** set `idl-path` (Anchor or Codama JSON <= 512 KiB inside the workspace, public by default) and optional `examples` (up to 5 lines of `Label | arg=val` or `Label | ix=name&arg=val`). Examples are validated against top-level IDL instructions and shown as clickable links at the top of the PR comment.
@@ -68,27 +68,27 @@ Check `expires-at`, `free-extensions-remaining` and `next-extension-at`. A deplo
 
 ```sh
 # Deploy or upgrade in place (saves lease to .draft-lease.json)
-npx 0tx deploy target/deploy/my_program.so --build "cargo build-sbf --tools-version v1.56 --arch v3"
+npx @0tx/cli deploy target/deploy/my_program.so --build "cargo build-sbf --tools-version v1.56 --arch v3"
 
 # Check live on-chain ProgramData SHA-256 against the active lease
-npx 0tx verify
+npx @0tx/cli verify
 
 # Host Anchor/Codama IDL or LiteSVM receipt publicly with CORS
-npx 0tx idl target/idl/my_program.json
-npx 0tx receipt target/receipt.json
+npx @0tx/cli idl target/idl/my_program.json
+npx @0tx/cli receipt target/receipt.json
 
 # Run LiteSVM check or fork RPC source check locally
-npx 0tx litesvm --strict --so target/deploy/my_program.so --receipt receipt.json
-npx 0tx check --base upstream/main --repo owner/fork
+npx @0tx/cli litesvm --strict --so target/deploy/my_program.so --receipt receipt.json
+npx @0tx/cli check --base upstream/main --repo owner/fork
 
 # Request one devnet drip for a deployed lease, subject to Drip limits
-npx 0tx fund-tester <devnet-wallet-address>
+npx @0tx/cli fund-tester <devnet-wallet-address>
 
 # Close early to reclaim rent
-npx 0tx close
+npx @0tx/cli close
 
 # Only for an eligible Action lease with its own credential file
-npx 0tx extend --lease /path/to/action-lease.json
+npx @0tx/cli extend --lease /path/to/action-lease.json
 ```
 
 Full HTTP API spec: `https://0tx.io/draft/llms.txt` · `https://0tx.io/draft/openapi.json`.

@@ -18,7 +18,7 @@ const sha = git(checkout, "rev-parse", "HEAD");
 assert.equal(git(checkout, "rev-parse", "--show-prefix"), "", "Use the standalone Git root");
 assert.equal(git(checkout, "status", "--porcelain"), "", "Commit the reviewed files in an isolated checkout first");
 const pkg = JSON.parse(git(checkout, "show", "HEAD:package.json"));
-assert.equal(pkg.name, "0tx", "Expected standalone Draft");
+assert.equal(pkg.name, "@0tx/cli", "Expected standalone Draft");
 assert.equal(pkg.bin?.["0tx"], "./cli.mjs");
 mkdirSync(out, { mode: 0o700 });
 const temp = mkdtempSync(join(tmpdir(), "draft-release-"));
@@ -80,7 +80,7 @@ async function checkPackage() {
   console.log("Draft", pkg.version, sha, "SHA-256", digest);
   writeFileSync(join(clean, "package.json"), '{"private":true}\n');
   npm(clean, "install", "--no-audit", "--no-fund", "--package-lock=false", tarball);
-  const installed = join(clean, "node_modules", "0tx");
+  const installed = join(clean, "node_modules", pkg.name);
   for (const { path } of pack.files) {
     assert(readFileSync(join(source, path)).equals(readFileSync(join(installed, path))), "Package differs from commit: " + path);
   }

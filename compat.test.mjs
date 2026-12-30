@@ -7,7 +7,7 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
 const cli = fileURLToPath(new URL("./cli.mjs",import.meta.url));
-const check = "npx 0tx preflight";
+const check = "npx @0tx/cli preflight";
 function fixture(t) {
   const cwd = mkdtempSync(join(tmpdir(),"draft-compat-"));
   t.after(()=>rmSync(cwd,{recursive:true,force:true}));
@@ -27,7 +27,7 @@ test("0tx preflight keeps the existing compat command working", t=>{
     assert.equal(current.stdout,legacy);
   }
   const pkg=JSON.parse(readFileSync(new URL("package.json",import.meta.url)));
-  assert.equal(pkg.name,"0tx");
+  assert.equal(pkg.name,"@0tx/cli");
   for (const alias of ["0tx","draft-preview","0tx-draft"]) assert.equal(pkg.bin[alias],"./cli.mjs");
 });
 
@@ -448,7 +448,7 @@ test("unrelated commands and comments stay quiet and a no-match review offers a 
   assert.doesNotMatch(stdout,/release\.sh|SIMD-0685|If ExtendProgram is disabled/);
   assert.match(stdout,/No matching risk patterns.*Runtime compatibility remains untested/);
   assert.match(stdout,/solana --version.*release job/);
-  assert.match(stdout,/recorded.*\n\s*npx 0tx preflight --demo/i);
+  assert.match(stdout,/recorded.*\n\s*npx @0tx\/cli preflight --demo/i);
 });
 
 test("a checkout without supported files distinguishes zero coverage from no matches",t=>{
@@ -457,7 +457,7 @@ test("a checkout without supported files distinguishes zero coverage from no mat
   const {stdout}=run();
   assert.match(stdout,/No supported files checked.*project root/);
   assert.doesNotMatch(stdout,/No matching risk patterns/);
-  assert.match(stdout,/npx 0tx preflight --demo/);
+  assert.match(stdout,/npx @0tx\/cli preflight --demo/);
 });
 
 test("recognize common CLI pin names and installer commands without extrapolating from tested versions",t=>{

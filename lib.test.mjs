@@ -473,7 +473,7 @@ test("both quick starts match the installer and automatic and custom builds use 
   const version = read("action.yml").match(/download\/(v[\d.]+)\/platform-tools-linux-x86_64/)[1];
   const readme = read("README.md");
   assert.ok(readme.includes("## Add Draft"));
-  assert.ok(readme.includes("npx 0tx init"));
+  assert.ok(readme.includes("npx @0tx/cli init"));
   assert.ok(readme.includes("GUIDE.md#custom-workflow"));
   for (const file of ["GUIDE.md", "SKILL.md"]) {
     const workflow = read(file).split("```yaml")[1].split("```")[0];

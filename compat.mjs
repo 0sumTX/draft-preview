@@ -8,7 +8,7 @@ import { compareCommands, comparisonLabels, installCell } from "./runtime-review
 
 const demoUrl = "https://github.com/0sumTX/draft-preview/actions/runs/52610443317";
 const guide = "https://github.com/0sumTX/draft-preview/blob/v1.14.0/GUIDE.md#rehearse-a-solana-rule-change";
-const check = "npx 0tx preflight";
+const check = "npx @0tx/cli preflight";
 const demoHelp = "See the same upgrade on two CLIs · Recorded demo\n  " + check + " --demo";
 
 function demo() {

@@ -1,5 +1,5 @@
 {
-  "name": "0tx",
+  "name": "@0tx/cli",
   "version": "1.14.0",
   "description": "Check Solana release scripts, rehearse upgrades locally and share live devnet previews on pull requests.",
   "type": "module",

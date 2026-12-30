@@ -1,12 +1,12 @@
 #!/usr/bin/env node
 /**
  * Zero-dependency CLI for 0tx.io/draft:
- *   npx 0tx deploy <file.so> [--build "<cmd>"] [--idl <idl.json>] [--max-bytes <n>] [--lease .draft-lease.json]
- *   npx 0tx idl <idl.json>
- *   npx 0tx fund-tester <devnet_pubkey>
- *   npx 0tx extend
- *   npx 0tx status
- *   npx 0tx close
+ *   npx @0tx/cli deploy <file.so> [--build "<cmd>"] [--idl <idl.json>] [--max-bytes <n>] [--lease .draft-lease.json]
+ *   npx @0tx/cli idl <idl.json>
+ *   npx @0tx/cli fund-tester <devnet_pubkey>
+ *   npx @0tx/cli extend
+ *   npx @0tx/cli status
+ *   npx @0tx/cli close
  */
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";

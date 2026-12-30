@@ -11,10 +11,10 @@ Check your release scripts, rehearse a Solana upgrade or add a live devnet previ
 From the root of your Git repo, run the following with Node.js 20 or later.
 
 ```sh
-npx 0tx preflight
+npx @0tx/cli preflight
 ```
 
-Run `npx 0tx --version` or `npx 0tx -v` to see the installed version. The download needs network access. The scan stays local. Draft reads source files and build headers without running your scripts, uploading files, connecting to a cluster or changing the checkout. Exit 0 means the scan ran. Invalid arguments or a failed Git listing return 2.
+Run `npx @0tx/cli --version` or `npx @0tx/cli -v` to see the installed version. The download needs network access. The scan stays local. Draft reads source files and build headers without running your scripts, uploading files, connecting to a cluster or changing the checkout. Exit 0 means the scan ran. Invalid arguments or a failed Git listing return 2.
 
 **Read the status beside each SIMD.** ● Live means the change was active on both mainnet and devnet at the snapshot date. ◐ shows how many rollout steps were active. ○ marks an inactive change, a proposal or work in development. The label applies to the named change. For example, ○ Not live beside `ExtendProgram` removal means the removal was inactive.
 
@@ -41,7 +41,7 @@ To check your reader, keep the signatures and RPC endpoint fixed and change only
 ### See a recorded upgrade
 
 ```sh
-npx 0tx preflight --demo
+npx @0tx/cli preflight --demo
 ```
 
 This displays [six recorded local runs](examples/hello/) without reading your repo. With automatic resizing enabled and `ExtendProgram` disabled, the default deploy on CLI 4.4.2 left the original build in place. Using `--no-auto-extend` on 4.4.2 or switching to 4.5.2 installed the larger build. [Anza changed the CLI](https://github.com/anza-xyz/agave/pull/15899) to skip the extra extension when automatic resizing is active. [A separate comparison](https://github.com/0sumTX/draft-preview/actions/runs/52618004898) reproduced the default failure on 4.3.2.
@@ -73,7 +73,7 @@ Draft marks partial coverage when a candidate JavaScript or TypeScript file fail
 Use an isolated runner with Agave 4.5.2. Both trusted scripts must use [Draft’s temporary validator and authority](#rehearse-a-solana-rule-change).
 
 ```sh
-npx 0tx runtime old.so larger.so \
+npx @0tx/cli runtime old.so larger.so \
   --base 'bash ci/previous-upgrade.sh' --test 'bash ci/upgrade.sh' --fail-on-regression
 ```
 
@@ -95,7 +95,7 @@ For GitHub Actions, use `0sumTX/draft-preview@v1.14.0` and put the same flags in
 
 ## Install the workflow
 
-Run `npx 0tx init` in your repo with Node.js 20 or later. Commit `.github/workflows/draft-preview.yml` and open a pull request from a branch in the same repo.
+Run `npx @0tx/cli init` in your repo with Node.js 20 or later. Commit `.github/workflows/draft-preview.yml` and open a pull request from a branch in the same repo.
 
 You can also select **GitHub.com** on the [Draft setup page](https://0tx.io/draft#github) or paste this workflow into `.github/workflows/draft-preview.yml`.
 
@@ -204,7 +204,7 @@ Check whether a candidate program and a consumer still agree on the events the c
 From the application workspace, run the CLI with Node.js 20+. The comparison runs locally. The first invocation of `npx` downloads Draft.
 
 ```sh
-npx 0tx events programs/market/src/events.rs client/idl/market.json
+npx @0tx/cli events programs/market/src/events.rs client/idl/market.json
 ```
 
 For GitHub Actions, add this step after checkout. Adjust both paths relative to `working-directory`. Use the direct Action from v1.11.0 onward. The reusable preview workflow does not accept these inputs.
@@ -494,7 +494,7 @@ For Rust Cargo workspaces using crates.io LiteSVM (`0.11`–`0.18+`), set `lites
 Run locally without a lease:
 
 ```sh
-npx 0tx litesvm --strict --so target/deploy/my_program.so --receipt receipt.json
+npx @0tx/cli litesvm --strict --so target/deploy/my_program.so --receipt receipt.json
 ```
 
 ## Review RPC tests on a fork PR (`mode: check`)
@@ -517,7 +517,7 @@ jobs:
           mode: check
 ```
 
-Keep this privileged workflow strictly separate from build/deploy workflows. Draft reads changed JS/TS test files through the GitHub API as text, verifies the TypeScript 5.9.3 parser SHA-256, and updates its own dedicated comment (`<!-- 0tx-draft-test-check -->`). Run locally on a fork branch with `npx 0tx check --base upstream/main --repo owner/fork`.
+Keep this privileged workflow strictly separate from build/deploy workflows. Draft reads changed JS/TS test files through the GitHub API as text, verifies the TypeScript 5.9.3 parser SHA-256, and updates its own dedicated comment (`<!-- 0tx-draft-test-check -->`). Run locally on a fork branch with `npx @0tx/cli check --base upstream/main --repo owner/fork`.
 
 ## What reviewers see
 
@@ -615,26 +615,26 @@ For deployment costs, compare `binary-bytes` (including `padding-bytes`) with `l
 
 ```sh
 # Deploy or upgrade in place (saves lease credential to .draft-lease.json)
-npx 0tx deploy target/deploy/my_program.so --build "cargo build-sbf --tools-version v1.56 --arch v3"
+npx @0tx/cli deploy target/deploy/my_program.so --build "cargo build-sbf --tools-version v1.56 --arch v3"
 
 # Verify live on-chain devnet ProgramData SHA-256 against the active lease
-npx 0tx verify
+npx @0tx/cli verify
 
 # Host Anchor/Codama IDL or LiteSVM receipt on the preview page
-npx 0tx idl target/idl/my_program.json
-npx 0tx receipt target/receipt.json
+npx @0tx/cli idl target/idl/my_program.json
+npx @0tx/cli receipt target/receipt.json
 
 # Run LiteSVM execution & binary check locally
-npx 0tx litesvm --strict --so target/deploy/my_program.so --receipt receipt.json
+npx @0tx/cli litesvm --strict --so target/deploy/my_program.so --receipt receipt.json
 
 # Request one devnet drip for a deployed lease, subject to Drip limits
-npx 0tx fund-tester <devnet-wallet-address>
+npx @0tx/cli fund-tester <devnet-wallet-address>
 
 # Close early to reclaim rent
-npx 0tx close
+npx @0tx/cli close
 
 # Only for an eligible Action lease with its own credential file
-npx 0tx extend --lease /path/to/action-lease.json
+npx @0tx/cli extend --lease /path/to/action-lease.json
 ```
 
 ## Project analytics
