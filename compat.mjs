@@ -189,7 +189,7 @@ export function compat(args) {
   }
   const output = [
     "Draft by 0tx · Local compatibility review · " + count + (count === 1 ? " file checked" : " files checked") + (skipped ? " · Partial · " + skipped + " skipped" : ""),
-    "Source and ELF headers only · No upgrade rehearsed · Cluster activation unchecked",
+    "Source and ELF headers only · No upgrade rehearsed · No live cluster check",
   ];
   function section(title,items,action) {
     if (!items.length) return;
@@ -199,19 +199,22 @@ export function compat(args) {
   }
   const versionCheck = "Run solana --version in your release job.";
   const growth = failedPins.concat(results.deploy,results.commands,otherPins);
-  section("Program upgrades · SIMD-0685",growth,
+  // Offline status as of the release review. Runtime rehearsals use their own observations.
+  if (growth.length || results.v0Readers.length || results.rent.length || results.v0Builders.length || results.v1Readers.length)
+    output.push("Mainnet + devnet snapshot · Dec 29, 2026 PT");
+  section("ExtendProgram removal · SIMD-0685 · ○ Not live",growth,
     "\n" + versionCheck + " Check automatic resizing.\nRehearse a larger build with and without ExtendProgram.\n" + guide);
-  section("v1 transaction reads can fail today · SIMD-0385",results.v0Readers,
+  section("v1 transactions · SIMD-0385 · ● Live",results.v0Readers,
     "A v1 transaction can land while a v0 reader gets RPC error -32015.\n" +
     "Test maxSupportedTransactionVersion: 1 with both v0 and v1 responses.");
-  section("Fixed rent estimates · SIMD-0437",results.rent,
+  section("Fixed rent estimates · SIMD-0437 · ◐ 3/5 steps live",results.rent,
     "Rent changes in stages. A fixed rate can overstate or understate the deposit.\n" +
     "Compare with getMinimumBalanceForRentExemption(dataLength) on your target cluster.");
-  section("v0 transaction builders · Removal proposed · SIMD-0741",results.v0Builders,
+  section("v0 transaction removal · SIMD-0741 · ○ Proposed",results.v0Builders,
     "The proposal would reject new v0 transactions. No activation date is set.\n" +
     "Test v1 with lookup table addresses inlined. Check size and account limits.\n" +
     "Keep historical v0 decoding.");
-  section("v2 transactions · In development · SIMD-0759",results.v1Readers,
+  section("v2 transactions · SIMD-0759 · ○ In development",results.v1Readers,
     "Expect v2 transactions? Replay a v2 response before raising the limit.");
   section("Program headers · target/deploy",results.buildRisks.concat(results.builds));
   if (!count) output.push("", "No supported files checked. Run from your Solana project root.",

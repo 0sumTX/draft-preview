@@ -70,7 +70,7 @@ test("a fresh checkout gets actionable file and line evidence without executing 
   assert.match(stdout,/reader\.ts:2.*[vV]1/);
   assert.match(stdout,/v2/);
   assert.match(stdout,/rehearse/i);
-  assert.match(stdout,/activation unchecked/i);
+  assert.match(stdout,/No live cluster check/i);
   assert.doesNotMatch(stdout,/private_text|passed|confirmed failure/i);
   assert.equal(existsSync(join(cwd,"SHOULD_NOT_EXIST")),false);
 });
@@ -333,7 +333,7 @@ test("v0 construction is a proposal advisory for Kit, web3.js and Rust with no a
   write("send.rs","let m = solana_message::v0::Message::try_compile(&payer, ixs, tables, hash)?;\nMessageV0::try_compile(x);");
   const {stdout,status}=run();
   assert.equal(status,0);
-  assert.match(stdout,/v0.*[Pp]roposed.*SIMD-0741/);
+  assert.match(stdout,/v0.*SIMD-0741.*Proposed/);
   for(const at of ["send.ts:1","send.ts:2","send.ts:5","send.ts:6","send.ts:7","send.rs:1","send.rs:2"]) assert.ok(stdout.includes(at+" · "),at);
   assert.match(stdout,/v1/);
   assert.match(stdout,/historical v0/i);
@@ -401,7 +401,7 @@ test("Solana global options keep the command location and never print argument v
     assert.ok(stdout.includes(at+" · solana program extend"),at);
   }
   assert.equal(stdout.match(/If ExtendProgram is disabled/g)?.length,1);
-  assert.doesNotMatch(stdout,/private|mainnet|\$RPC|No matching/i);
+  assert.doesNotMatch(stdout.replace("Mainnet + devnet snapshot",""),/private|mainnet|devnet|\$RPC|No matching/i);
 });
 
 test("compact cluster flags and full RPC URLs are recognized without echoing endpoints",t=>{
@@ -445,7 +445,7 @@ test("unrelated commands and comments stay quiet and a no-match review offers a 
   const {status,stdout}=run();
   assert.equal(status,0);
   assert.match(stdout,/^Draft by 0tx · Local compatibility review/);
-  assert.doesNotMatch(stdout,/release\.sh|Program upgrades|If ExtendProgram is disabled/);
+  assert.doesNotMatch(stdout,/release\.sh|SIMD-0685|If ExtendProgram is disabled/);
   assert.match(stdout,/No matching risk patterns.*Runtime compatibility remains untested/);
   assert.match(stdout,/solana --version.*release job/);
   assert.match(stdout,/recorded.*\n\s*npx 0tx preflight --demo/i);
@@ -777,4 +777,38 @@ test("Rust distinguishes an integer suffix on the byte overhead from an unrelate
   const {stdout}=run();
   assert.match(stdout,/wide\.rs:1 · 6,960 lamports per byte/);
   assert.doesNotMatch(stdout,/math\.rs:|Partial/);
+});
+
+test("release hints distinguish live, staged and proposed changes in one dated offline snapshot",t=>{
+  const {init,write,run}=fixture(t);
+  init();
+  write("release.sh","solana program extend $PROGRAM 1024");
+  write("client.ts",[
+    "rpc.getBlock(slot, {maxSupportedTransactionVersion: 0});",
+    "rpc.getBlock(slot, {maxSupportedTransactionVersion: 1});",
+    "const RENT_PER_BYTE = 6960;",
+    "message.compileToV0Message();",
+  ].join("\n"));
+  const {stdout,status}=run();
+  assert.equal(status,0);
+  assert.match(stdout,/Mainnet \+ devnet snapshot · Dec 29, 2026 PT/);
+  assert.equal(stdout.match(/snapshot/g)?.length,1);
+  assert.deepEqual(stdout.split("\n").filter(s=>s.includes("SIMD-")),[
+    "ExtendProgram removal · SIMD-0685 · ○ Not live",
+    "v1 transactions · SIMD-0385 · ● Live",
+    "Fixed rent estimates · SIMD-0437 · ◐ 3/5 steps live",
+    "v0 transaction removal · SIMD-0741 · ○ Proposed",
+    "v2 transactions · SIMD-0759 · ○ In development",
+  ]);
+  assert.match(stdout,/No live cluster check/);
+  assert.doesNotMatch(run("--demo").stdout,/snapshot|[●◐○]/);
+});
+
+test("a clean checkout has no rollout indicators or network claims",t=>{
+  const {init,write,run}=fixture(t);
+  init();
+  write("app.ts","const n=1;");
+  const {stdout}=run();
+  assert.match(stdout,/No matching risk patterns/);
+  assert.doesNotMatch(stdout,/snapshot|SIMD-|[●◐○]/);
 });

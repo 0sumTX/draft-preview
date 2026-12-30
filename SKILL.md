@@ -5,7 +5,7 @@ description: Review Solana release scripts, compare local upgrades and create li
 
 # Draft
 
-**Check a release.** Run `npx 0tx preflight` from the project root. Report the file and line, what could fail and the next check. Verify the CLI with `solana --version` in the release job. A scan cannot confirm a runtime failure or clear a release. Note any skipped files. Use `npx 0tx preflight --demo` only for recorded results.
+**Check a release.** Run `npx 0tx preflight` from the project root. Report the file and line, what could fail and the next check. Verify the CLI with `solana --version` in the release job. Quote the snapshot date and networks with SIMD status. A partial rollout has active and pending steps. A proposal carries no activation guarantee. A scan cannot confirm current activation, establish a runtime failure or clear a release. Note any skipped files. Use `npx 0tx preflight --demo` only for recorded results.
 
 **Check rent and transaction builders.** Compare fixed rent estimates with `getMinimumBalanceForRentExemption` for the same data length on the target cluster (SIMD-0437). Preserve any intended margin. Report v0 construction as an advisory about proposed removal (SIMD-0741). Test a v1 equivalent with addresses inlined and preserve historical v0 decoding. The scan verifies neither submission nor activation.
 

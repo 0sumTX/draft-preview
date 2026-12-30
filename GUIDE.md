@@ -16,6 +16,10 @@ npx 0tx preflight
 
 Run `npx 0tx --version` or `npx 0tx -v` to see the installed version. The download needs network access. The scan stays local. Draft reads source files and build headers without running your scripts, uploading files, connecting to a cluster or changing the checkout. Exit 0 means the scan ran. Invalid arguments or a failed Git listing return 2.
 
+**Read the status beside each SIMD.** ● Live means the change was active on both mainnet and devnet at the snapshot date. ◐ shows how many rollout steps were active. ○ marks an inactive change, a proposal or work in development. The label applies to the named change. For example, ○ Not live beside `ExtendProgram` removal means the removal was inactive.
+
+The Dec 29, 2026 PT snapshot uses finalized mainnet slot `487594722` and devnet slot `538568420` for v1 transactions, all five rent steps and `ExtendProgram` removal. The proposal and development labels follow the Solana Foundation pages below. A proposed change may never activate. Confirm your target cluster before changing a release.
+
 | What Draft found | What to do next |
 | --- | --- |
 | `solana program extend` | If `ExtendProgram` is disabled, this step can fail before the new build is installed. Check [automatic resizing and removal](https://solana.com/upgrades/simpler-program-deploys) separately. |
