@@ -2,6 +2,7 @@
 import { execFileSync } from "node:child_process";
 import { closeSync, constants, fstatSync, openSync, readFileSync, readSync, readdirSync, realpathSync } from "node:fs";
 import { join } from "node:path";
+import { inspectJS, sampleLabel } from "./compat-js.mjs";
 import { compareCommands, comparisonLabels, installCell } from "./runtime-review.mjs";
 
 const demoUrl = "https://github.com/0sumTX/draft-preview/actions/runs/52610443317";
@@ -69,17 +70,10 @@ function programCommand(line) {
   return command.match(/^(extend|deploy)(?=\s|$|[;&|])/)?.[1];
 }
 
-// Keep physical lines for diagnostics. Ignore comments and quoted examples, but
-// preserve literal property names in JS options such as { "version": 0 }.
-function inspectCode(file,source,add) {
-  if (!/rent|lamports|transactionmessage|compileToV0Message|MessageV0|v0::Message|maxSupportedTransactionVersion/i.test(source)) return;
-  const rust = file.endsWith(".rs");
-  const ignored = /\/\/[^\n]*|\/\*[\s\S]*?(?:\*\/|$)|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|`(?:\\.|[^`\\\n])*`/g;
-  const code = source.replace(ignored, token=>{
-    if (token[0] === "/") return token.replace(/[^\n]/g," ");
-    const key = token.slice(1,-1);
-    return key === "version" || key === "maxSupportedTransactionVersion" ? key : '""';
-  });
+function inspectRust(file,source,add) {
+  if (!/rent|lamports|MessageV0|v0::Message/i.test(source)) return;
+  const code = source.replace(/\/\/[^\n]*|\/\*[\s\S]*?(?:\*\/|$)|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'/g,
+    token => token[0] === "/" ? token.replace(/[^\n]/g," ") : '""');
   // Count lines once per pattern, even when a call spans multiple lines.
   function find(pattern,report) {
     let offset = 0, line = 1;
@@ -89,18 +83,9 @@ function inspectCode(file,source,add) {
     }
   }
 
-  if (!rust) {
-    find(/(?:^|[{,])[ \t]*maxSupportedTransactionVersion\s*:\s*([01])[ \t]*(?=[,}]|$)/gm,(at,[,cap])=>{
-      add(cap === "0" ? "v0Readers" : "v1Readers",at + " · RPC limit v" + cap + " (maxSupportedTransactionVersion)");
-    });
-  }
-
   // VersionedMessage::V0 also matches historical reads. Only flag builders.
-  const builders = rust
-    ? /\b(v0::Message|MessageV0)::try_compile\s*\(/g
-    : /\b(createTransactionMessage)\s*\(\s*\{\s*version\s*:\s*0(?:\s+as\s+const)?\s*(?=[,}])|\.(compileToV0Message)\s*\(|\b(MessageV0\.compile)\s*\(/g;
-  find(builders,(at,[,name,method,compile])=>{
-    add("v0Builders",at + " · " + (rust ? name + "::try_compile" : name || method || compile));
+  find(/\b(v0::Message|MessageV0)::try_compile\s*\(/g,(at,[,name])=>{
+    add("v0Builders",at + " · " + name + "::try_compile");
   });
 
   // A fixed rate may be deliberate headroom. Never infer the target cluster's rate.
@@ -117,7 +102,6 @@ function inspectCode(file,source,add) {
       if (overhead < 0) return;
       value = factors[1-overhead];
     }
-    if (!rust) value = value.replace(/^BigInt\(\s*([\d_]+)\s*\)$/,"$1");
     const literal = /^(\d(?:_?\d){0,3})(?:n|_?u64|_?usize)?$/.exec(value);
     if (!literal) return;
     const amount = Number(literal[1].replaceAll("_",""));
@@ -126,7 +110,8 @@ function inspectCode(file,source,add) {
 }
 
 function inspect(file, source, add, pins) {
-  if (/\.(?:[cm]?[jt]sx?|rs)$/.test(file)) return inspectCode(file,source,add);
+  if (file.endsWith(".rs")) return inspectRust(file,source,add);
+  if (/\.[cm]?[jt]sx?$/.test(file)) return inspectJS(file,source,add);
   const yaml = /\.ya?ml$/.test(file);
   const lines = source.split(/\r?\n/);
   for (let index=0;index<lines.length;index++) {
@@ -152,7 +137,8 @@ function inspect(file, source, add, pins) {
     if (command === "deploy") add("commands",at + " · solana program deploy · Check the CLI version");
     const pin = line.match(/^(?:export\s+)?(?:solana|agave)(?:[-_]cli)?[-_]version\s*[:=]\s*['"]?v?(\d{1,5}\.\d{1,5}\.\d{1,5})['"]?\s*(?:#.*)?$/i) ??
       line.match(/^(?:-\s+)?(?:run:\s+)?(?:agave|solana)-install\s+init\s+['"]?v?(\d{1,5}\.\d{1,5}\.\d{1,5})['"]?(?:\s|$)/) ??
-      line.match(/^(?:-\s*)?(?:run:\s*)?(?:sh|curl)\s+.*release\.anza\.xyz\/v(\d{1,5}\.\d{1,5}\.\d{1,5})\/install\b/);
+      line.match(/^(?:-\s*)?(?:run:\s*)?(?:sh|curl)\s+.*release\.anza\.xyz\/v(\d{1,5}\.\d{1,5}\.\d{1,5})\/install\b/) ??
+      line.match(/^(?:-\s*)?(?:run:\s*)?curl(?=\s)[^#;&|]*\s["']?https:\/\/github\.com\/anza-xyz\/agave\/releases\/download\/v(\d{1,5}\.\d{1,5}\.\d{1,5})\/solana-release-[\w-]+\.tar\.bz2["']?(?=\s|$|[;&|])/);
     if (pin) {
       if (!pins.has(pin[1])) pins.set(pin[1],[]);
       pins.get(pin[1]).push(at);
@@ -196,7 +182,10 @@ export function compat(args) {
     if (results[group].length < 9) results[group].push(text);
     if (group !== "commands" && group !== "builds") risks++;
   };
-  for (const file of new Set(files.sort())) {
+  // Keep samples from crowding out release code in the first eight results.
+  files.sort();
+  files.sort((a,b)=>Number(!!sampleLabel(a))-Number(!!sampleLabel(b)));
+  for (const file of new Set(files)) {
     let fd;
     try {
       const path = join(root,file);

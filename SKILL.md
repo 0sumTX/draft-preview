@@ -9,6 +9,8 @@ description: Review Solana release scripts, compare local upgrades and create li
 
 **Check rent and transaction builders.** Compare fixed rent estimates with `getMinimumBalanceForRentExemption` for the same data length on the target cluster (SIMD-0437). Preserve any intended margin. Report v0 construction as an advisory about proposed removal (SIMD-0741). Test a v1 equivalent with addresses inlined and preserve historical v0 decoding. The scan verifies neither submission nor activation.
 
+**Check the source path.** Start with the reported file and line. Test and fixture labels come from paths. Confirm a call runs in the release before treating it as a shipping risk. For `embedded JS`, inspect the browser script inside `String.raw`. The offline scan follows simple same-file constants and import aliases. Dynamic values and cross-file wrappers can hide matches. Report partial coverage when files were skipped.
+
 **Check transaction readers.** A v0 RPC limit can reject v1 reads with `-32015` (SIMD-0385). Test a limit of 1 with both versions. Treat v1 limits as a separate v2 readiness check (SIMD-0759). A source match alone cannot establish a failed transaction or a decoder failure.
 
 **Compare upgrades.** Use [runtime with a reference](GUIDE.md#compare-release-commands) to distinguish new regressions, existing failures and fixes. Run trusted commands on an isolated local validator. Check the installed bytes even if the command failed. Use `--fail-on-regression` with `--base` for each workflow to block new local regressions regardless of activation.

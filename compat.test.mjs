@@ -88,6 +88,166 @@ test("a v0 RPC limit flags a v1 read failure without claiming a transaction fail
   assert.doesNotMatch(stdout,/SIMD-0759|No matching|transaction failed|confirmed failure/i);
 });
 
+test("the preview viewer's String.raw browser script reports its RPC limit on the original line",t=>{
+  const {init,write,run}=fixture(t);
+  init();
+  for (const version of [0,1]) {
+    write("preview.ts",[
+      'const previewClient = (swap: boolean) => String.raw`',
+      '(async () => {',
+      '` + IDL_CODEC_BROWSER_JS + String.raw`',
+      '  const example = "rpc.getBlock(slot, {maxSupportedTransactionVersion: 0})";',
+      '  const tx = await rpcCall("getTransaction", [sig, { encoding: "jsonParsed", maxSupportedTransactionVersion: '+version+', commitment: "confirmed" }]);',
+      '  ${swap ? SWAP_JS : ""}',
+      '})();',
+      '`;',
+    ].join("\n"));
+    const {status,stdout,stderr}=run();
+    assert.equal(status,0,stderr);
+    assert.deepEqual(stdout.match(/preview\.ts:\d+ · RPC limit v\d+/g),["preview.ts:5 · RPC limit v"+version]);
+  }
+});
+
+test("Kit import aliases and local constants count, unrelated names and shadowed values do not",t=>{
+  const {init,write,run}=fixture(t);
+  init();
+  write("send.tsx",[
+    'import { createTransactionMessage as build } from "@solana/kit";',
+    'const version = 0 as const;',
+    'const ui = <span>createTransactionMessage</span>;',
+    'build({ feePayer, version });',
+    'function local(version: number) { build({version}); }',
+    'function cb(build: any) { build({ version: 0 }); }',
+    'function createTransactionMessage(x: unknown) { return x; }',
+    'createTransactionMessage({version: 0});',
+    'build({version, ...overrides});',
+    'build({version: 1});',
+    'build({version: getVersion()});',
+    'const make = build; make({ version: 0 });',
+    'const local = createTransactionMessage; local({ version: 0 });',
+    'build({version: 0n});',
+    'build({version: BigInt(0)});',
+  ].join("\n"));
+  write("other.ts",'import {createTransactionMessage} from "unrelated"; createTransactionMessage({version:0});');
+  write("web3.js",'import { MessageV0 as Legacy } from "@solana/web3.js"; Legacy.compile(options);');
+  write("kit.mjs",'const {createTransactionMessage: make} = await import("@solana/kit"); make({version: 0});');
+  const {status,stdout,stderr}=run();
+  assert.equal(status,0,stderr);
+  assert.deepEqual(stdout.match(/send\.tsx:\d+/g),["send.tsx:4","send.tsx:12"]);
+  assert.match(stdout,/web3\.js:1 · MessageV0\.compile/);
+  assert.match(stdout,/kit\.mjs:1 · createTransactionMessage/);
+  assert.doesNotMatch(stdout,/other\.ts:|Partial/);
+});
+
+test("RPC limits follow local constants and exclude types, prose, comments and overridden properties",t=>{
+  const {init,write,run}=fixture(t);
+  init();
+  write("reader.ts",[
+    'const doc = `',
+    'rpc.getBlock(slot, {maxSupportedTransactionVersion: 0});',
+    '`;',
+    'type Limit = { maxSupportedTransactionVersion: 1 };',
+    'const maxSupportedTransactionVersion = 0 as const;',
+    'reader({maxSupportedTransactionVersion});',
+    'reader({maxSupportedTransactionVersion: 1 as const});',
+    'reader({maxSupportedTransactionVersion: 0, ...config});',
+    'reader({maxSupportedTransactionVersion: n});',
+    'reader({maxSupportedTransactionVersion: 0, maxSupportedTransactionVersion: 2});',
+    'const quoted = /maxSupportedTransactionVersion: 1/;',
+    'reader({maxSupportedTransactionVersion: 1n});',
+    '/* {maxSupportedTransactionVersion: 0} */',
+  ].join("\n"));
+  const {stdout}=run();
+  assert.deepEqual(stdout.match(/reader\.ts:\d+ · RPC limit v\d/g),["reader.ts:6 · RPC limit v0","reader.ts:7 · RPC limit v1"]);
+  assert.doesNotMatch(stdout,/Partial/);
+});
+
+test("rent resolves static factors across lines and preserves units without guessing dynamic quotes",t=>{
+  const {init,write,run}=fixture(t);
+  init();
+  write("estimate.ts",[
+    'const RATE = 3_480n;',
+    'const LAMPORTS_PER_BYTE_YEAR = RATE as const;',
+    'const rentPerByte = (RATE * 2n);',
+    'const estimatedRent =',
+    '  rentPerByte * (size + 128n);',
+    'const current = (size + 128n) * RATE;',
+    'const actualRent = await rpc.getMinimumBalanceForRentExemption(size);',
+    'function estimate(RATE: bigint) { const rentPerByte = RATE; }',
+    'let dynamic = 6960; const fallbackRentPerByte = dynamic;',
+    'const rent = (size - 128) * 6960;',
+  ].join("\n"));
+  const {stdout}=run();
+  assert.match(stdout,/estimate\.ts:2 · 3,480 lamports per byte per year/);
+  assert.match(stdout,/estimate\.ts:3 · 6,960 lamports per byte\n/);
+  assert.match(stdout,/estimate\.ts:4 · 6,960 lamports per byte\n/);
+  assert.doesNotMatch(stdout,/estimate\.ts:(?:1|[5-9]|10)\b|Partial/);
+});
+
+test("test and fixture matches are labelled and never displace a source finding",t=>{
+  const {cwd,init,write,run}=fixture(t);
+  init();
+  mkdirSync(join(cwd,"fixtures"));
+  const call="createTransactionMessage({version:0});\n";
+  write("a.test.ts",call.repeat(8));
+  write("fixtures/f.ts","rpc({maxSupportedTransactionVersion:0});");
+  write("z.ts",call);
+  const {stdout}=run();
+  assert.match(stdout,/z\.ts:1 · createTransactionMessage\n[\s\S]*a\.test\.ts:1 · createTransactionMessage · test file/);
+  assert.match(stdout,/fixtures\/f\.ts:1 · RPC limit v0 .* · fixture/);
+  assert.match(stdout,/Additional matches omitted/);
+});
+
+test("unparseable code leaves partial coverage without executing or leaking source",t=>{
+  const {cwd,init,write,run}=fixture(t);
+  init();
+  write("bad.ts",'const PRIVATE_DATA = ; createTransactionMessage({version:0});');
+  write("ok.cjs",'require("node:fs").writeFileSync("ran","1"); const {createTransactionMessage: build} = require("@solana/kit"); build({version:0});');
+  const {status,stdout,stderr}=run();
+  assert.equal(status,0,stderr);
+  assert.match(stdout,/Partial · 1 skipped/);
+  assert.match(stdout,/ok\.cjs:1 · createTransactionMessage/);
+  assert.doesNotMatch(stdout+stderr,/PRIVATE_DATA|bad\.ts:|No matching/);
+  assert.equal(existsSync(join(cwd,"ran")),false);
+});
+
+test("non-JS templates and interpolation values never become literal RPC limits",t=>{
+  const {init,write,run}=fixture(t);
+  init();
+  write("client.ts",[
+    'const helper = String.raw`mod observer { use std::thread::current; let rent = Rent::get(); }`;',
+    'const client = String.raw`',
+    '  reader({maxSupportedTransactionVersion: ${version}});',
+    '  reader({maxSupportedTransactionVersion: 1});',
+    '`;',
+    'reader({maxSupportedTransactionVersion: 0});',
+  ].join("\n"));
+  const {stdout}=run();
+  assert.match(stdout,/client\.ts:4 · RPC limit v1 .* · embedded JS/);
+  assert.match(stdout,/client\.ts:6 · RPC limit v0/);
+  assert.doesNotMatch(stdout,/Partial|client\.ts:3/);
+});
+
+test("rent calculations follow local units, respect shadowing and skip live quotes",t=>{
+  const {init,write,run}=fixture(t);
+  init();
+  write("rates.cts",[
+    'const RATE = 3480n;',
+    'const lamportsPerByteYear = RATE;',
+    'const EXEMPT_YEARS = 2n;',
+    'const reserveRent = (128n + size) * (lamportsPerByteYear * EXEMPT_YEARS);',
+    'const current = (128n + size) * 6000n;',
+    'const retrievedRentPerByte = rpc.getMinimumBalanceForRentExemption(6960);',
+    'const block = () => {const RATE = rpc.getQuote(); const rentPerByte = RATE;};',
+    'const config = {}; config.rentPerByte = 2575;',
+  ].join("\n"));
+  const {stdout}=run();
+  assert.match(stdout,/rates\.cts:2 · 3,480 lamports per byte per year/);
+  assert.match(stdout,/rates\.cts:4 · 6,960 lamports per byte/);
+  assert.match(stdout,/rates\.cts:8 · 2,575 lamports per byte/);
+  assert.doesNotMatch(stdout,/rates\.cts:[3567]|Partial/);
+});
+
 test("v1 limits get a separate v2 advisory and cannot crowd out a v0 match",t=>{
   const {init,write,run}=fixture(t);
   init();
@@ -310,6 +470,27 @@ test("recognize common CLI pin names and installer commands without extrapolatin
   assert.match(stdout,/release\.sh:2.*CLI 4\.3\.2 pin\n  .*local test.*default deploy\s+left the original/);
   assert.match(stdout,/release\.sh:3.*CLI 4\.4\.1 pin\n  .*Untested/);
   assert.doesNotMatch(stdout,/job\.yml:3|release\.sh:4|If ExtendProgram is disabled/);
+});
+
+test("recognize pinned Agave CLI archives in CI without treating unrelated URLs as CLI versions",t=>{
+  const {init,write,run}=fixture(t);
+  init();
+  const url = "https://github.com/anza-xyz/agave/releases/download/v4.3.2/solana-release-x86_64-unknown-linux-gnu.tar.bz2";
+  write("build.yml",[
+    "run: |",
+    "  curl -sSfL -o /tmp/solana-release.tar.bz2 \\",
+    "    " + url,
+    "  curl " + url.replace("anza-xyz", "elsewhere"),
+    "  curl " + url.replace("solana-release-", "sbf-sdk-"),
+    "  curl " + url + ".sha256",
+    "  curl https://example.invalid # " + url,
+    "  echo " + url,
+    '  curl -L "' + url.replace("4.3.2","4.5.2") + '"',
+  ].join("\n"));
+  const {stdout}=run();
+  assert.match(stdout,/build\.yml:2 · CLI 4\.3\.2 pin\n/);
+  assert.match(stdout,/build\.yml:9 · CLI 4\.5\.2 pin\n/);
+  assert.doesNotMatch(stdout,/build\.yml:[4-8]|locations|tar\.bz2/);
 });
 
 test("local ELF headers are useful even when target is ignored and a bad build is never marked ready",t=>{

@@ -44,15 +44,21 @@ This displays [six recorded local runs](examples/hello/) without reading your re
 
 ### What the scan covers
 
+Start with the file and line. Draft lists JavaScript and TypeScript test files and fixtures after other source files and labels them by path. A match in a test can be useful as a replay case. Check the release path separately.
+
+Draft parses JavaScript and TypeScript locally, including JSX and TSX. It follows named Solana imports, aliases and simple same-file constants. A Kit call such as `build({ version })` can surface even when the import was renamed. Dynamic values, cross-file wrappers and runtime overrides can hide a match. Draft does not execute your code or load your compiler configuration.
+
+`embedded JS` marks JavaScript parsed inside a `String.raw` template. Line numbers refer to the original file. Draft leaves interpolated values unknown and skips fragments it cannot parse as JavaScript. A match alone cannot establish that a script runs in a browser.
+
 In JavaScript, TypeScript and Rust, Draft looks for numeric rates named like `RENT_LAMPORTS_PER_BYTE` and `LAMPORTS_PER_BYTE_YEAR`, and simple rent formulas such as `(size + 128) * 6960`. Annual and per-byte rates have different units. A fixed estimate may include deliberate headroom. Draft does not query the cluster or calculate a replacement rate.
 
 For v0 builders, Draft recognizes `createTransactionMessage({ version: 0 })`, `.compileToV0Message()`, `MessageV0.compile()` and Rust `v0::Message::try_compile` or `MessageV0::try_compile` calls. A match shows where a message is built. It cannot tell whether the app sends it. RPC version limits and historical decoders alone do not trigger this advisory.
 
-Draft recognizes literal commands in shell scripts, YAML and Makefiles, including common global options before or after `program`. Examples include `-u mainnet`, `-um`, `--url "$RPC"` and `--url=https://example.invalid`. Draft joins backslash continuations and equally indented lines in simple folded YAML run steps. Blank lines and indentation changes end the fold. The reported line is where the command starts. The report omits option values. Version hints include literal Solana and Agave settings, Anchor.toml and versioned installer commands.
+Draft recognizes literal commands in shell scripts, YAML and Makefiles, including common global options before or after `program`. Examples include `-u mainnet`, `-um`, `--url "$RPC"` and `--url=https://example.invalid`. Draft joins backslash continuations and equally indented lines in simple folded YAML run steps. Blank lines and indentation changes end the fold. The reported line is where the command starts. The report omits option values. Version hints include literal Solana and Agave settings, Anchor.toml, versioned installer commands and direct curl downloads of Solana CLI archives from Agave’s GitHub releases. Check which CLI your deploy step runs. A build job may use a different version.
 
 The scan reads tracked and non-ignored untracked files below the current directory. It also checks local program headers even if Git ignores them. Draft marks partial coverage when it skips files, including links and oversized or unreadable files. It checks up to 3,000 source files, 512 KiB each and 24 MiB total, and shows up to eight results per section. Pins with a known failure in the local demo and program headers that need attention appear before routine matches in their sections. Run from a narrower directory for more detail.
 
-Templates, comments and unused files can produce misleading matches. Wrappers and commands assembled at runtime can hide a step.
+Draft marks partial coverage when a candidate JavaScript or TypeScript file fails to parse. Unused code and text-based matches in scripts or Rust can mislead. Verify the reported path before changing a release.
 
 ## Compare release commands
 
@@ -599,7 +605,7 @@ After deployment or renewal, `expires-at` is the live deadline. `free-extensions
 
 For deployment costs, compare `binary-bytes` (including `padding-bytes`) with `lease-max-bytes` (upload ceiling) and `onchain-bytes` (verified program capacity, excluding loader metadata). Fresh deployments allocate the upload size. An upgrade can retain additional space. `rent-fronted-sol` estimates devnet rent from the uploaded size. `recovered-sol` reports rent returned on close.
 
-## One-command CLI (zero dependencies, Node >= 20)
+## One-command CLI (zero npm dependencies, Node >= 20)
 
 ```sh
 # Deploy or upgrade in place (saves lease credential to .draft-lease.json)
