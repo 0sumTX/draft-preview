@@ -188,6 +188,23 @@ test("suite identity preserves behavior, compute and LiteSVM findings with the s
   assert.equal(fixed.open_finding, null);
 });
 
+test("repair history unavailable suppresses report and LiteSVM fixes without hiding failures", () => {
+  const testReceipt = { has_baseline: true, summary: { status: "clean", fixed_count: 1 },
+    binary_check: { status: "loaded_and_invoked", expected_sha256: binarySha256 }, fixed: [{ test: "withdraw" }] };
+  for (const evidence of [{ draftReport: parse(repair) }, { testReceipt }]) {
+    const input = { kind: "verify", binarySha256, ...evidence };
+    const body = formatComment({ ...input, historyUnavailable: true });
+    assert.equal(parseEvidenceLocator(body).verify, "incomplete");
+    assert.match(body, /PR history unavailable/i);
+    assert.doesNotMatch(body, /Fixed ·|Withdrawal repaired|All balances match|is now resolved|1 resolved/);
+    assert.match(formatComment(input), /^## Draft · Fixed/m);
+  }
+  const failed = formatComment({ kind: "failed", failedStage: "verify", historyUnavailable: true,
+    binarySha256, draftReport: parse({ ...repair, checks: { failed: 1 } }) });
+  assert.equal(parseEvidenceLocator(failed).verify, "failed");
+  assert.doesNotMatch(failed, /Fixed ·|is now resolved/);
+});
+
 test("finding overflow counts distinct failures and keeps the first five budgets and commits", () => {
   const five = Array.from({ length: 5 }, (_, i) => ({
     ...computeFinding, suite: "vault-" + i, budget_cu: 100 + i, commit: "abc123" + i,

@@ -800,7 +800,7 @@ async function deployFixture(t, { unchanged = false, leaseStatus = {}, rejectIdl
   const comments = [];
   const reservations = [];
   let currentPrHeadSha = prHeadSha;
-  let unavailableMethod;
+  let unavailableMethod, githubStatus;
   let deployed = unchanged;
   let liveSha = hash;
   const server = createServer(async (req, res) => {
@@ -812,7 +812,10 @@ async function deployFixture(t, { unchanged = false, leaseStatus = {}, rejectIdl
       res.writeHead(status, { "content-type": "application/json", ...extraHeaders }).end(JSON.stringify(data));
     // Mock GitHub PR comments & pull metadata endpoints on the same loopback server
     if (req.url.startsWith("/repos/")) {
-      if (req.method === unavailableMethod) return send({}, 503);
+      if (req.method === unavailableMethod) {
+        if (githubStatus === "timeout") return; // Keep the connection open until the caller aborts.
+        return send({}, githubStatus);
+      }
       if (req.method === "GET" && /\/pulls\/\d+$/.test(req.url)) {
         return currentPrHeadSha ? send({ head: { sha: currentPrHeadSha } }) : send({ error: "not_found" }, 404);
       }
@@ -877,7 +880,8 @@ async function deployFixture(t, { unchanged = false, leaseStatus = {}, rejectIdl
   const file = join(project, "test.json");
   writeFileSync(file, JSON.stringify({ instructions: [{ name: "check" }] }));
   return { requests, reservations, comments, deploy, file, apiUrl, run, outputs, hash, project,
-    setPrHeadSha: (sha) => { currentPrHeadSha = sha; }, failGithub: method => { unavailableMethod = method; } };
+    setPrHeadSha: (sha) => { currentPrHeadSha = sha; },
+    failGithub(method, status = 503) { unavailableMethod = method; githubStatus = status; } };
 }
 
 async function automaticBuildFixture(t) {
@@ -1881,6 +1885,131 @@ for (const reverse of [false, true]) {
   });
 }
 
+async function historyFixture(t) {
+  const fixture = await deployFixture(t);
+  const { project, outputs, hash, run } = fixture;
+  const summary = join(project, "summary.md");
+  const good = { schema: "0tx.draft.report.v1", suite: "vault", status: "passed", binary_sha256: hash,
+    checks: { passed: 1 }, behavior: { status: "matched" } };
+  const issue = { ...good, status: "failed",
+    compute: { status: "over_budget", worst_case: "withdraw", budget_cu: 100, candidate_cu: 130 } };
+  const repair = { ...good, headline: "Withdraw fixed", summary: "Everything repaired.",
+    previous_finding: { case: "withdraw", status: "resolved" },
+    compute: { status: "within_budget", worst_case: "withdraw", budget_cu: 120, candidate_cu: 100 } };
+  let id = 700;
+  async function push(report, extra = {}, mode = "verify") {
+    writeFileSync(join(project, "report.json"), JSON.stringify(report));
+    writeFileSync(summary, "");
+    writeFileSync(outputs, "");
+    const action = run(mode, { REPORT_PATH: "report.json", GITHUB_STEP_SUMMARY: summary,
+      COMMENT: "true", PR_NUMBER: "9", GITHUB_REPOSITORY: "local/review", GH_TOKEN: "mock-token",
+      GITHUB_RUN_ID: String(++id), GITHUB_SHA: id.toString(16).padStart(40, "a"), ...extra });
+    if (report.status === "failed") await assert.rejects(action, { code: 1 });
+    else await action;
+    const body = readFileSync(summary, "utf8").trim();
+    const saved = parseEvidenceLocator(body);
+    const out = readFileSync(outputs, "utf8");
+    assert.match(out, new RegExp("^verify-status=" + saved.verify + "$", "m"));
+    return { body, out, saved };
+  }
+  return { ...fixture, good, issue, repair, push };
+}
+
+function assertMissingHistory({ body, out, saved }) {
+  assert.equal(saved.verify, "incomplete");
+  assert.match(out, /^status=incomplete$/m);
+  assert.match(body, /PR history unavailable/i);
+  assert.doesNotMatch(body, /Fixed ·|Withdraw fixed|Everything repaired|is now resolved|Verification passed/);
+}
+
+test("repair history distinguishes a first run and disabled comments from a failed GitHub read", async t => {
+  const { push, good, issue, repair, comments, failGithub } = await historyFixture(t);
+  assert.match((await push(good)).out, /^status=verified$/m);
+  await push(issue);
+  const original = comments[0].body;
+  failGithub("GET");
+  assert.match((await push(good, { COMMENT: "false" })).out, /^status=verified$/m);
+  assertMissingHistory(await push(repair));
+  assertMissingHistory(await push(repair, { GH_TOKEN: "" }));
+  assertMissingHistory(await push(repair, { GITHUB_API_URL: "http://127.0.0.1:1" }));
+  assert.equal(comments[0].body, original);
+  failGithub(null);
+  const raised = await push({ ...repair, compute: { ...repair.compute, candidate_cu: 110 } });
+  assert.equal(raised.saved.verify, "incomplete");
+  assert.equal(raised.saved.open_finding.budget_cu, 100);
+  const recovered = await push(repair);
+  assert.match(recovered.out, /^status=verified$/m);
+  assert.match(recovered.body, /^## Draft · Fixed/m);
+  assert.equal(recovered.body, comments[0].body.trim());
+  assert.equal(recovered.saved.open_finding, null);
+});
+
+test("repair history requires repository context only when a PR review is enabled", async t => {
+  const { push, good } = await historyFixture(t);
+  assert.match((await push(good, { PR_NUMBER: "" })).out, /^status=verified$/m);
+  assert.match((await push(good, { COMMENT: "false", GITHUB_REPOSITORY: "" })).out, /^status=verified$/m);
+  assertMissingHistory(await push(good, { GITHUB_REPOSITORY: "" }));
+});
+
+test("repair history times out during GitHub reads and retries against the original evidence", async t => {
+  const { push, issue, repair, project, comments, failGithub } = await historyFixture(t);
+  await push(issue);
+  const original = comments[0].body;
+  const timer = join(project, "short-timeout.mjs");
+  writeFileSync(timer, "const timeout = AbortSignal.timeout; AbortSignal.timeout = () => timeout(100);");
+  failGithub("GET", "timeout");
+  assertMissingHistory(await push(repair, { NODE_OPTIONS: "--import=" + timer }));
+  assert.equal(comments[0].body, original);
+  failGithub(null);
+  assert.match((await push(repair)).out, /^status=verified$/m);
+});
+
+test("repair history distinguishes denied reads from denied writes and preserves upload policy", async t => {
+  const { push, issue, repair, comments, requests, failGithub } = await historyFixture(t);
+  await push(issue);
+  const original = comments[0].body;
+  for (const code of [403, 404]) {
+    failGithub("GET", code);
+    assertMissingHistory(await push(repair));
+  }
+  assert.equal((await push(issue, {}, "deploy")).saved.verify, "failed");
+  assert.deepEqual(requests, []);
+  const preview = await push(repair, {}, "deploy");
+  assert.match(preview.out, /^status=deployed$/m);
+  assert.equal(preview.saved.verify, "incomplete");
+  assert.ok(requests.includes("PUT /"));
+  failGithub("PATCH", 403);
+  assert.match((await push(repair)).body, /^## Draft · Fixed/m);
+  assert.equal(comments[0].body, original);
+});
+
+test("repair history never replaces malformed evidence with an unsupported repair", async t => {
+  const { push, issue, repair, comments } = await historyFixture(t);
+  await push(issue);
+  const original = comments[0].body;
+  for (const data of ["{broken}", "{}", '{"kind":"verify"}', '{"kind":"verify","verify":"unknown"}',
+      '{"kind":"verify","verify":"failed","open_finding":{"case":1}}',
+      '{"kind":"verify","verify":"failed","open_finding":{"case":"withdraw","suite":"vault","kind":"bad"}}',
+      '{"kind":"verify","verify":"failed","other_open_findings":[{}]}',
+      '{"kind":"verify","verify":"passed","finding_overflow":"yes"}']) {
+    const malformed = COMMENT_MARKER + "\n<!-- draft-evidence-v1 " + data + " -->";
+    comments[0].body = malformed;
+    assertMissingHistory(await push(repair));
+    assert.equal(comments.length, 1);
+    assert.equal(comments[0].body, malformed);
+  }
+  comments[0].body = original;
+  assert.match((await push(repair)).body, /^## Draft · Fixed/m);
+});
+
+test("repair history cannot assume a first run when the comment search stops on a full page", async () => {
+  const page = Array.from({ length: 100 }, (_, id) => ({ id: id + 1, body: "unrelated" }));
+  const result = upsertPrComment({ repo: "local/review", prNumber: 9, token: "mock-token",
+    body: () => assert.fail("unread history cannot be treated as empty"),
+    fetchImpl: async () => jsonRes(page) });
+  await assert.rejects(result, /PR history unavailable/);
+});
+
 test("finding overflow survives five repairs in Action outputs without changing uploads", async t => {
   const { project, outputs, hash, run, comments, requests } = await deployFixture(t);
   const summary = join(project, "summary.md");
@@ -2464,7 +2593,7 @@ test("verdict continuity: never clears a named prior finding without current mat
   assert.match(genericCmd.out, /^status=incomplete$/m);
   assert.equal(genericCmd.loc?.open_finding?.case, "graduate_exact_cap");
 
-  // Comment-disabled and unavailable GitHub runs stay functional and report only the current run
+  // Explicitly disabling comments opts out. A failed read could hide the open finding above.
   const priorSnapshot = comments[0].body;
   const commentOff = await runVerify(good, { COMMENT: "false" });
   assert.equal(commentOff.exit, 0);
@@ -2476,9 +2605,9 @@ test("verdict continuity: never clears a named prior finding without current mat
   const ghUnavailable = await runVerify(good, { GITHUB_API_URL: "http://127.0.0.1:1" });
   assert.equal(ghUnavailable.exit, 0);
   assert.equal(comments[0].body, priorSnapshot);
-  assert.match(ghUnavailable.out, /^verify-status=passed$/m);
-  assert.match(ghUnavailable.out, /^status=verified$/m);
-  assert.match(ghUnavailable.summary, /^## Draft · Verification passed$/m);
+  assert.match(ghUnavailable.out, /^verify-status=incomplete$/m);
+  assert.match(ghUnavailable.out, /^status=incomplete$/m);
+  assert.match(ghUnavailable.summary, /PR history unavailable/);
 
   // Preserve original unresolved finding through a different failure AND a subsequent skip
   comments.length = 0;

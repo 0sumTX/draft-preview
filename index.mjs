@@ -175,14 +175,14 @@ async function maybeComment(reportObj) {
   if (!envBool("COMMENT", true)) return null;
   const prNumber = resolvePrNumber();
   const repo = envStr("GITHUB_REPOSITORY");
-  if (!prNumber || !repo) return null;
+  if (!prNumber) return null;
 
   // Keep the verdict even if GitHub fails after we read the previous evidence.
   let rendered;
   try {
     // ponytail: automatic OIDC publishing to /draft/v1/github/comment stays off until the server relay ships.
     const token = envStr("GH_TOKEN");
-    if (!token) return renderReview({ ...reportObj, historyUnavailable: true });
+    if (!repo || !token) return renderReview({ ...reportObj, historyUnavailable: true });
     const result = await upsertPrComment({
       githubApiUrl: envStr("GITHUB_API_URL", "https://api.github.com"),
       repo,

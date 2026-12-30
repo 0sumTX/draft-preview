@@ -407,16 +407,20 @@ const EVIDENCE_RE = /<!--\s*draft-evidence-v1\s+(\{[^\n]*?\})\s*-->/;
 
 const VALID_FINDING_SOURCES = new Set(["report", "litesvm", "verify_cmd"]);
 const VALID_FINDING_KINDS = new Set(["behavior", "compute", "checks"]);
+const VERIFY_STATUSES = new Set(["untested", "skipped", "incomplete", "changed", "failed", "observations", "passed"]);
 
 function parseOpenFindingEntry(raw) {
   if (!raw || typeof raw !== "object" || typeof raw.case !== "string") return null;
+  if (raw.source != null && !VALID_FINDING_SOURCES.has(raw.source)) return null;
+  if (raw.kind != null && !VALID_FINDING_KINDS.has(raw.kind)) return null;
+  if (raw.suite != null && typeof raw.suite !== "string") return null;
   const caseName = cleanText(raw.case, 120);
   if (!caseName) return null;
   return {
     case: caseName,
-    source: typeof raw.source === "string" && VALID_FINDING_SOURCES.has(raw.source) ? raw.source : "report",
+    source: raw.source ?? "report",
     suite: cleanText(raw.suite, 80),
-    kind: typeof raw.kind === "string" && VALID_FINDING_KINDS.has(raw.kind) ? raw.kind : null,
+    kind: raw.kind ?? null,
     ...(raw.kind === "compute" && Number.isSafeInteger(raw.budget_cu) && raw.budget_cu >= 0
       ? { budget_cu: raw.budget_cu } : {}),
     total: Number.isSafeInteger(raw.total) && raw.total >= 0 ? raw.total : null,
@@ -437,8 +441,15 @@ export function parseEvidenceLocator(body) {
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
     const runs = Number.isInteger(parsed.runs) && parsed.runs >= 1 && parsed.runs < 10_000 ? parsed.runs : 1;
     const openFinding = parseOpenFindingEntry(parsed.open_finding);
-    const others = Array.isArray(parsed.other_open_findings) ? parsed.other_open_findings : [];
+    const others = parsed.other_open_findings ?? [];
+    if (!Array.isArray(others) || (parsed.open_finding != null && !openFinding)) return null;
+    const otherOpenFindings = others.slice(0, MAX_OPEN_FINDINGS - 1).map(parseOpenFindingEntry);
+    if (otherOpenFindings.includes(null)) return null;
+    if (parsed.finding_overflow !== undefined && typeof parsed.finding_overflow !== "boolean") return null;
+    if (parsed.scope != null && (typeof parsed.scope !== "string" || !/^[a-f0-9]{16}$/.test(parsed.scope))) return null;
     const findingOverflow = parsed.finding_overflow === true || others.length >= MAX_OPEN_FINDINGS;
+    // Older locators can carry a finding without a verdict. Empty or damaged state is not a clean run.
+    if (!openFinding && !findingOverflow && parsed.kind !== "closed" && !VERIFY_STATUSES.has(parsed.verify)) return null;
     return {
       runs,
       kind: typeof parsed.kind === "string" ? parsed.kind : null,
@@ -446,7 +457,7 @@ export function parseEvidenceLocator(body) {
       verify: typeof parsed.verify === "string" ? parsed.verify : null,
       commit: typeof parsed.commit === "string" ? parsed.commit : null,
       binary_sha256: typeof parsed.binary_sha256 === "string" ? parsed.binary_sha256 : null,
-      ...(typeof parsed.scope === "string" && /^[a-f0-9]{16}$/.test(parsed.scope) ? {commentScope:parsed.scope} : {}),
+      ...(parsed.scope ? {commentScope:parsed.scope} : {}),
       ...(parsed.coverage ? {coverage:parseCoverage(parsed.coverage)} : {}),
       ...(parsed.cu_baseline ? {cuBaseline:readBaseline(parsed.cu_baseline)} : {}),
       ...(parsed.diagnosis ? {diagnosis:readDiagnosis(parsed.diagnosis)} : {}),
@@ -456,7 +467,7 @@ export function parseEvidenceLocator(body) {
       run_id: typeof parsed.run_id === "string" && /^\d+$/.test(parsed.run_id) ? parsed.run_id : null,
       attempt: typeof parsed.attempt === "string" && /^\d+$/.test(parsed.attempt) ? parsed.attempt : null,
       open_finding: openFinding,
-      other_open_findings: others.slice(0, MAX_OPEN_FINDINGS - 1).map(parseOpenFindingEntry).filter(Boolean),
+      other_open_findings: otherOpenFindings,
       ...(findingOverflow ? { finding_overflow: true } : {}),
     };
   } catch {
@@ -924,7 +935,8 @@ function assessReview(report, prev) {
   const {baseline, missing, carried, labelsMissing} = compareCoverage(prev?.coverage, trace, kind !== "failed" && (cleanRun || noSuccess));
   const coverageLoss = Boolean(missing.length || report.removedTests?.length);
   const comparisonIncomplete = trace && (trace.partial || baseline?.overflow || labelsMissing || report.historyUnavailable);
-  const checkStatus = cleanRun && (coverageLoss || comparisonIncomplete) ? "incomplete" : verifyStatus;
+  const checkStatus = cleanRun && (coverageLoss || comparisonIncomplete || report.historyUnavailable)
+    ? "incomplete" : verifyStatus;
 
   const commit12 = report.commitSha && /^[a-f0-9]{7,40}$/i.test(report.commitSha)
     ? report.commitSha.slice(0, 12).toLowerCase()
@@ -949,6 +961,7 @@ function assessReview(report, prev) {
     Boolean(draftReport) &&
     !contradiction &&
     !hasConflictingEvidence(draftReport) &&
+    !report.historyUnavailable &&
     !findingOverflow &&
     !unresolvedFinding &&
     evaluation?.binaryMatch !== "mismatch" &&
@@ -1190,7 +1203,7 @@ function checksRun(report, review) {
   if (receipt) {
     const partialFix = review.unresolvedFindings.some(item => item.source === "litesvm" &&
       containsLiteSvmCase(receipt.findings, item.case) && containsLiteSvmCase(receipt.fixed, item.case));
-    ranBits.push(formatLiteSvmLine(receipt, partialFix || hasConflictingEvidence(draftReport)));
+    ranBits.push(formatLiteSvmLine(receipt, report.historyUnavailable || partialFix || hasConflictingEvidence(draftReport)));
   }
   if (contradiction) {
     ranBits.push(`${commandLabel} failed (contradicts report \`${draftReport.reported_status}\`)`);
@@ -1397,6 +1410,9 @@ function buildDetails(report, review, extraActions) {
 
 function appendWarnings(out, report, review) {
   const { missing, carried, contention } = review;
+  if (report.historyUnavailable) {
+    out.push("", "> **PR history unavailable.** Draft could not check for unresolved findings. Restore access to the original review and rerun verification.");
+  }
   if (review.findingOverflow) out.push("", FINDING_OVERFLOW_WARNING);
   if (contention?.new_conflicts) {
     const {new_conflicts:added,matched_pairs:total,example} = contention;
@@ -1646,6 +1662,8 @@ export async function upsertPrComment({
   fetchImpl = fetch,
 }) {
   if (!repo || !prNumber || !token) return { ok: false, reason: "missing_context" };
+  const readsHistory = marker === COMMENT_MARKER && typeof body === "function";
+  const signal = AbortSignal.timeout(15_000);
   const base = githubApiUrl.replace(/\/+$/, "");
   const headers = {
     authorization: `Bearer ${token}`,
@@ -1657,7 +1675,7 @@ export async function upsertPrComment({
 
   if (prHeadSha && /^[0-9a-f]{40}$/i.test(prHeadSha)) {
     try {
-      const prRes = await fetchImpl(`${base}/repos/${repo}/pulls/${prNumber}`, { headers });
+      const prRes = await fetchImpl(`${base}/repos/${repo}/pulls/${prNumber}`, { headers, signal });
       if (prRes.ok) {
         const pr = await prRes.json().catch(() => null);
         const liveSha = typeof pr?.head?.sha === "string" && /^[0-9a-f]{40}$/i.test(pr.head.sha) ? pr.head.sha : null;
@@ -1673,19 +1691,26 @@ export async function upsertPrComment({
   let existingId = null;
   let existingBody = null;
   for (let page = 1; page <= 10; page++) {
-    const res = await fetchImpl(`${base}/repos/${repo}/issues/${prNumber}/comments?per_page=100&page=${page}`, { headers });
+    const res = await fetchImpl(`${base}/repos/${repo}/issues/${prNumber}/comments?per_page=100&page=${page}`, { headers, signal });
     if (res.status === 403 || res.status === 404) return { ok: false, reason: "missing_permission", status: res.status };
     if (!res.ok) throw new Error(`GitHub comments list failed (${res.status})`);
     const list = await res.json();
-    const match = list.find((c) => (!author || c.user?.login === author)
-      && typeof c.body === "string" && c.body.startsWith(marker)
-      && (marker !== COMMENT_MARKER || parseEvidenceLocator(c.body)?.commentScope === commentScope));
+    const match = list.find(c => {
+      if ((author && c.user?.login !== author) || typeof c.body !== "string" || !c.body.startsWith(marker)) return false;
+      if (marker !== COMMENT_MARKER) return true;
+      const history = parseEvidenceLocator(c.body);
+      if (readsHistory && !history) {
+        throw new Error("PR history unavailable. The existing Draft comment has invalid evidence.");
+      }
+      return history?.commentScope === commentScope;
+    });
     if (match) {
       existingId = match.id;
       existingBody = match.body;
       break;
     }
     if (list.length < 100) break;
+    if (readsHistory && page === 10) throw new Error("PR history unavailable. The comment search reached its page limit.");
   }
 
   if (!existingId && !createIfMissing) return { ok: true, action: "skipped" };
@@ -1698,7 +1723,7 @@ export async function upsertPrComment({
     ? `${base}/repos/${repo}/issues/comments/${existingId}`
     : `${base}/repos/${repo}/issues/${prNumber}/comments`;
   const method = existingId ? "PATCH" : "POST";
-  const res = await fetchImpl(target, { method, headers, body: JSON.stringify({ body: finalBody }) });
+  const res = await fetchImpl(target, { method, headers, signal, body: JSON.stringify({ body: finalBody }) });
   if (res.status === 403) return { ok: false, reason: "missing_permission", status: 403, body: finalBody, previousEvidence };
   if (!res.ok) throw new Error(`GitHub comment ${method} failed (${res.status})`);
   const saved = await res.json();
