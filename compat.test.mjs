@@ -632,3 +632,139 @@ test("the npm tarball keeps all CLI modules and the init workflow without tests 
   assert.deepEqual(pack.files.map(f=>f.path).sort(),
     [...modules,"draft-preview.yml","package.json","README.md","LICENSE"].sort());
 });
+
+test("Rust resolves scoped v0 builders through imports and type aliases at the call site", t=>{
+  const {init,write,run}=fixture(t);
+  init();
+  write("send.rs",[
+    "use solana_message::{v0::{Message as Wire}, v1::Message as New};",
+    "type Old = Wire;",
+    "fn send() {",
+    "    Old :: try_compile(payer, ix, tables, hash);",
+    "    { use unrelated::Wire; Wire::try_compile(args); }",
+    "    Wire::try_compile(args);",
+    "    New::try_compile(args);",
+    "}",
+    "use solana_sdk::message::v0 as legacy;",
+    "fn other() { legacy::Message::try_compile(args); }",
+    "mod second { use solana_message::v0::Message; fn f() { Message::try_compile(args); } }",
+  ].join("\n"));
+  const {stdout}=run();
+  for (const ln of [4,6,10,11]) assert.ok(stdout.includes("send.rs:"+ln+" · "),stdout);
+  assert.doesNotMatch(stdout,/send\.rs:[57] |Partial/);
+});
+
+test("Rust skips raw strings, nested comments, historical decoding and unrelated builders", t=>{
+  const {init,write,run}=fixture(t);
+  init();
+  write("read.rs",[
+    'const EXAMPLE: &str = r##"a "v0::Message::try_compile(x)" example"##;',
+    '/* outer /* inner */ MessageV0::try_compile(args); */',
+    'use local::{MessageV0, v0};',
+    'fn read() { MessageV0::try_compile(x); v0::Message::try_compile(x);',
+    '  match msg { VersionedMessage::V0(m) => inspect(m), _ => () } }',
+    'mod other { struct MessageV0; fn f() { MessageV0::try_compile(x); } }',
+    'fn old() { let _ = solana_message::v0::Message::deserialize(data); }',
+  ].join("\n"));
+  const {stdout}=run();
+  assert.match(stdout,/1 file checked/);
+  assert.doesNotMatch(stdout,/read\.rs:|Partial|SIMD-0741/);
+});
+
+test("Rust rent estimates resolve same-file constants across lines, retaining units", t=>{
+  const {init,write,run}=fixture(t);
+  init();
+  write("rates.rs",[
+    "const LAMPORTS_PER_BYTE_YEAR: u64 = 3_480;",
+    "const SPACE: usize = 128;",
+    "fn cost(size: usize) {",
+    "  let min_rent =",
+    "      ((size + SPACE) as u64)",
+    "      * (LAMPORTS_PER_BYTE_YEAR * 2);",
+    "  let quote = Rent::get()?.minimum_balance(128);",
+    "  let rent_per_byte = quote;",
+    "  let current = 3000 * (size + 128);",
+    "  let rent = (size + 128) * live_rate();",
+    "  { let LAMPORTS_PER_BYTE_YEAR = dynamic(); let rent = (size + 128) * LAMPORTS_PER_BYTE_YEAR; }",
+    "}",
+  ].join("\n"));
+  const {stdout}=run();
+  assert.match(stdout,/rates\.rs:1 · 3,480 lamports per byte per year/);
+  assert.match(stdout,/rates\.rs:4 · 6,960 lamports per byte/);
+  assert.equal((stdout.match(/rates\.rs:/g)||[]).length,2,stdout);
+});
+
+test("Rust separates an empty account deposit from per-byte rates and marks test sources", t=>{
+  const {init,write,run,cwd}=fixture(t);
+  init();
+  mkdirSync(join(cwd,"tests"));
+  write("tests/empty.rs","const RENT_MINIMUM_FOR_EMPTY_ACCOUNT: u64 = 890_880;");
+  write("main.rs",[
+    "#[cfg(test)] mod tests { fn build(){ v0::Message::try_compile(x); } }",
+    "#[test] fn quote() { const RENT_PER_BYTE: u64 = 1234; }",
+    "fn real() { let rent = Rent::get()?.minimum_balance(0); }",
+  ].join("\n"));
+  const {stdout}=run();
+  assert.match(stdout,/tests\/empty\.rs:1 · 890,880 lamports for an empty account · test file/);
+  assert.match(stdout,/main\.rs:1 · v0::Message::try_compile · test code/);
+  assert.match(stdout,/main\.rs:2 · 1,234 lamports per byte · test code/);
+  assert.doesNotMatch(stdout,/890,880 lamports per byte|main\.rs:3|Partial/);
+});
+
+test("Rust syntax errors mark partial coverage without hiding a valid sibling file", t=>{
+  const {init,write,run}=fixture(t);
+  init();
+  write("broken.rs","fn broken( { v0::Message::try_compile(x);");
+  write("valid.rs","fn good(){ v0::Message::try_compile(x); }");
+  const {stdout}=run();
+  assert.match(stdout,/1 file checked · Partial · 1 skipped/);
+  assert.match(stdout,/valid\.rs:1/);
+  assert.doesNotMatch(stdout,/broken\.rs:/);
+});
+
+test("Rust inline tests cannot crowd out a builder in application code", t=>{
+  const {init,write,run}=fixture(t);
+  init();
+  write("a.rs","#[cfg(test)] mod tests { fn example() {\n"+"MessageV0::try_compile(opts);\n".repeat(10)+"} }");
+  write("z.rs","fn send() { v0::Message::try_compile(p,ix,t,h); }");
+  const {stdout}=run();
+  assert.match(stdout,/z\.rs:1 .*try_compile/);
+  assert.ok(stdout.indexOf("z.rs:1") < stdout.indexOf("a.rs:"));
+  assert.match(stdout,/Additional matches omitted/);
+});
+
+test("Rust closures and loop bindings hide outer estimates, while chained integer factors stay visible", t=>{
+  const {init,write,run}=fixture(t);
+  init();
+  write("estimates.rs",[
+    "fn cost(size: usize) {",
+    "  let rate = 3_480u64;",
+    "  let min_rent = (size + 128) * rate * 2;",
+    "  let quote = |rate| { let rent_per_byte = rate; };",
+    "  for rate in rpc.quotes() { let rent_per_byte = rate; }",
+    "  let rent = (size + 128) * rate * quote();",
+    "  let rent_bytes = size + 128;",
+    "}",
+  ].join("\n"));
+  const {stdout}=run();
+  assert.match(stdout,/estimates\.rs:3 · 6,960 lamports per byte/);
+  assert.equal((stdout.match(/estimates\.rs:/g)||[]).length,1,stdout);
+});
+
+test("Rust inner test attributes and nested imports classify real call sites only", t=>{
+  const {init,write,run}=fixture(t);
+  init();
+  write("helpers.rs",[
+    "#![cfg(test)]",
+    "use solana_message::{v0::{self as legacy, Message as Old}, v1::Message};",
+    "fn calls() {",
+    "  legacy::Message::try_compile(args);",
+    "  Old::try_compile(args);",
+    "  Message::try_compile(args);",
+    "}",
+  ].join("\n"));
+  const {stdout}=run();
+  assert.match(stdout,/helpers\.rs:4 .*try_compile · test code/);
+  assert.match(stdout,/helpers\.rs:5 .*try_compile · test code/);
+  assert.doesNotMatch(stdout,/helpers\.rs:6|Partial/);
+});

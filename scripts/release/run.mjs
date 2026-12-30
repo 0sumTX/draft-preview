@@ -52,7 +52,12 @@ for (const row of ci) {
   const changes = [];
   if (checked !== expected || /Partial|Additional matches omitted/.test(output)) changes.push("coverage");
   if (pin !== (anchor ? "4.3.2" : "") || Number(match?.[1] ?? 0) !== location) changes.push("pin");
-  if ((output.match(/SIMD-\d+/g) ?? []).join() !== (anchor ? "SIMD-0685" : "")) changes.push("advisories");
+  const empty = project === "tokens/pda-mint-authority/quasar";
+  const expectedAdvisory = anchor ? "SIMD-0685" : empty ? "SIMD-0437" : "";
+  if ((output.match(/SIMD-\d+/g) ?? []).join() !== expectedAdvisory) changes.push("advisories");
+  // The fixture funds a zero-data account. A per-byte estimate here would be wrong.
+  if (empty && !/^  tests\/pda_mint_authority\.rs:18 · 890,880 lamports for an empty account · test file$/m.test(output))
+    changes.push("empty account deposit");
   const evidence = testedCommit === commit ? "same commit" : "earlier commit, identical project tree";
   const jobUrl = repo + "/actions/runs/" + run + "/job/" + job;
   const upstream = { evidence, testedCommit, tree, jobUrl, logLine: +line, passed: +passed, ignored: +ignored };

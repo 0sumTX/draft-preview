@@ -3,7 +3,8 @@ import babel from "./babel-parser.mjs";
 import { isTest } from "./coverage.mjs";
 
 export function sampleLabel(file) {
-  if (/(?:^|\/)(?:__fixtures__|fixtures?)\/|[.-]fixture\.[cm]?[jt]sx?$/.test(file)) return " · fixture";
+  if (/(?:^|\/)(?:__fixtures__|fixtures?)\/|[.-]fixture\.(?:[cm]?[jt]sx?|rs)$/.test(file)) return " · fixture";
+  if (/(?:^|\/)(?:tests?\/.*|tests?)\.rs$/.test(file)) return " · test file";
   return isTest(file) ? " · test file" : "";
 }
 

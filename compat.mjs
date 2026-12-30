@@ -2,6 +2,7 @@
 import { execFileSync } from "node:child_process";
 import { closeSync, constants, fstatSync, openSync, readFileSync, readSync, readdirSync, realpathSync } from "node:fs";
 import { join } from "node:path";
+import { inspectRust } from "./compat-rust.mjs";
 import { inspectJS, sampleLabel } from "./compat-js.mjs";
 import { compareCommands, comparisonLabels, installCell } from "./runtime-review.mjs";
 
@@ -68,45 +69,6 @@ function programCommand(line) {
   const command = skipOptions(args.slice(program[0].length));
   if (/^(?:extend|deploy)\s+(?:-h|--help)(?:\s|$)/.test(command)) return;
   return command.match(/^(extend|deploy)(?=\s|$|[;&|])/)?.[1];
-}
-
-function inspectRust(file,source,add) {
-  if (!/rent|lamports|MessageV0|v0::Message/i.test(source)) return;
-  const code = source.replace(/\/\/[^\n]*|\/\*[\s\S]*?(?:\*\/|$)|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'/g,
-    token => token[0] === "/" ? token.replace(/[^\n]/g," ") : '""');
-  // Count lines once per pattern, even when a call spans multiple lines.
-  function find(pattern,report) {
-    let offset = 0, line = 1;
-    for (const match of code.matchAll(pattern)) {
-      while (offset < match.index) if (code[offset++] === "\n") line++;
-      report(file + ":" + line,match);
-    }
-  }
-
-  // VersionedMessage::V0 also matches historical reads. Only flag builders.
-  find(/\b(v0::Message|MessageV0)::try_compile\s*\(/g,(at,[,name])=>{
-    add("v0Builders",at + " · " + name + "::try_compile");
-  });
-
-  // A fixed rate may be deliberate headroom. Never infer the target cluster's rate.
-  find(/\b([a-z_]\w*)(?:\s*:\s*(?:u64|usize|number|bigint))?\s*=(?!=|>)\s*([^;,\r\n]+)/gi,(at,[,name,expression])=>{
-    const unit = name.replace(/([a-z0-9])([A-Z])/g,"$1_$2").toLowerCase();
-    if (!/(?:^|_)(?:rent|lamports)(?:_|$)/.test(unit)) return;
-    let value = expression.trim();
-    const rate = /(?:^|_)(?:rent|lamports)_per_byte(_year)?$/.exec(unit);
-    if (!rate) {
-      // The rent-exemption formula includes 128 bytes of account overhead.
-      const factors = value.split("*").map(s=>s.trim());
-      if (factors.length !== 2) return;
-      const overhead = factors.findIndex(s=>/^\(\s*(?:128n?\s*\+[^()]+|[^()]+\+\s*128n?)\s*\)$/.test(s));
-      if (overhead < 0) return;
-      value = factors[1-overhead];
-    }
-    const literal = /^(\d(?:_?\d){0,3})(?:n|_?u64|_?usize)?$/.exec(value);
-    if (!literal) return;
-    const amount = Number(literal[1].replaceAll("_",""));
-    if (amount) add("rent",at + " · " + amount.toLocaleString("en-US") + " lamports per byte" + (rate?.[1] ? " per year" : ""));
-  });
 }
 
 function inspect(file, source, add, pins) {
@@ -178,8 +140,10 @@ export function compat(args) {
   } catch (err) {
     if (err.code !== "ENOENT") skipped++;
   }
-  const add = (group,text) => {
-    if (results[group].length < 9) results[group].push(text);
+  const samples = {rent:[],v0Builders:[]};
+  const add = (group,text,sample=false) => {
+    const list=(sample ? samples : results)[group];
+    if (list.length < 9) list.push(text);
     if (group !== "commands" && group !== "builds") risks++;
   };
   // Keep samples from crowding out release code in the first eight results.
@@ -208,6 +172,7 @@ export function compat(args) {
       if (fd !== undefined) closeSync(fd);
     }
   }
+  for (const [group,items] of Object.entries(samples)) results[group].push(...items);
   if (results.deploy.length) {
     results.deploy[0] += "\n  If ExtendProgram is disabled, this step can fail before the new build is installed.";
   }

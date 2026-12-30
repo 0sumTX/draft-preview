@@ -44,13 +44,15 @@ This displays [six recorded local runs](examples/hello/) without reading your re
 
 ### What the scan covers
 
-Start with the file and line. Draft lists JavaScript and TypeScript test files and fixtures after other source files and labels them by path. A match in a test can be useful as a replay case. Check the release path separately.
+Start with the file and line. Draft labels Rust, JavaScript and TypeScript test files and fixtures by path. It also marks Rust code under direct test attributes. Application findings appear first. A match in a test can be useful as a replay case. Check the release path separately.
 
 Draft parses JavaScript and TypeScript locally, including JSX and TSX. It follows named Solana imports, aliases and simple same-file constants. A Kit call such as `build({ version })` can surface even when the import was renamed. Dynamic values, cross-file wrappers and runtime overrides can hide a match. Draft does not execute your code or load your compiler configuration.
 
 `embedded JS` marks JavaScript parsed inside a `String.raw` template. Line numbers refer to the original file. Draft leaves interpolated values unknown and skips fragments it cannot parse as JavaScript. A match alone cannot establish that a script runs in a browser.
 
-In JavaScript, TypeScript and Rust, Draft looks for numeric rates named like `RENT_LAMPORTS_PER_BYTE` and `LAMPORTS_PER_BYTE_YEAR`, and simple rent formulas such as `(size + 128) * 6960`. Annual and per-byte rates have different units. A fixed estimate may include deliberate headroom. Draft does not query the cluster or calculate a replacement rate.
+Draft parses Rust syntax offline. It recognizes nested imports such as `use solana_message::{v0::Message as Wire}` followed by `Wire::try_compile(...)`, local type aliases and simple integer products. It marks `#[cfg(test)]` and `#[test]` code separately. Draft skips relevant files it cannot parse and reports partial coverage. It does not run Cargo, expand macros, evaluate build flags or resolve types across files. A name match alone cannot prove that a transaction is sent.
+
+In JavaScript, TypeScript and Rust, Draft looks for numeric rates named like `RENT_LAMPORTS_PER_BYTE` and `LAMPORTS_PER_BYTE_YEAR`, and simple rent formulas such as `(size + 128) * 6960`. Annual rates, per-byte rates and total deposits have different units. For a Rust constant named `RENT_MINIMUM_FOR_EMPTY_ACCOUNT`, compare the total with `getMinimumBalanceForRentExemption(0)`. A fixed estimate may include deliberate headroom. Draft does not query the cluster or calculate a replacement rate.
 
 For v0 builders, Draft recognizes `createTransactionMessage({ version: 0 })`, `.compileToV0Message()`, `MessageV0.compile()` and Rust `v0::Message::try_compile` or `MessageV0::try_compile` calls. A match shows where a message is built. It cannot tell whether the app sends it. RPC version limits and historical decoders alone do not trigger this advisory.
 
