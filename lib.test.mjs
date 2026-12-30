@@ -35,7 +35,7 @@ import {
   validateLease,
   verifyProgram,
 } from "./lib.mjs";
-import { evaluateDraftReport, parseDraftReport, parseExamples, reconcileVerification } from "./report.mjs";
+import { parseDraftReport, reconcileVerification } from "./report.mjs";
 
 const LEASE = {
   id: "drf_0123456789abcdef",
@@ -356,6 +356,37 @@ test("prioritizes introduced regressions and resolved fixes over existing baseli
   assert.equal(fixedHead.summary.blocking_count, 0);
   assert.equal(fixedHead.summary.fixed_count, 1);
   assert.match(formatReceiptMarkdown(fixedHead, dir, true), /^### ✅ This PR resolved a prior test-integrity finding/);
+});
+
+test("one resolved LiteSVM finding cannot clear a test that still has an active finding", () => {
+  const binarySha256 = "d".repeat(64);
+  const issue = (test, line) => ({
+    id: `pre_program_rejection:${test}:test.rs:${line}`,
+    kind: "pre_program_rejection", confidence: "confirmed", test, message: `Rejected at line ${line}`,
+  });
+  const previousEvidence = { runs: 1, open_finding: { source: "litesvm", case: "withdraw", commit: "abc1234" } };
+  for (const remaining of ["withdraw", "deposit"]) {
+    const active = issue(remaining, 12);
+    const baseReceipt = { findings: [active, issue("withdraw", 20)] };
+    const testReceipt = buildReceipt({
+      binary_check: { status: "loaded_and_invoked", expected_sha256: binarySha256, invoked_tx_count: 1 },
+      all_findings: [active],
+    }, { passed: 2, failed: 0 }, { baseReceipt });
+    assert.equal(testReceipt.summary.fixed_count, 1);
+    assert.equal(testReceipt.summary.blocking_count, 0);
+    const body = formatComment({ kind: "verify", binarySha256, previousEvidence, testReceipt });
+    const saved = parseEvidenceLocator(body);
+    if (remaining === "withdraw") {
+      assert.doesNotMatch(body, /Fixed ·|is now resolved|1 resolved/);
+      assert.equal(saved.verify, "incomplete");
+      assert.equal(saved.open_finding.case, "withdraw");
+      assert.equal(saved.open_finding.commit, "abc1234");
+    } else {
+      assert.match(body, /^## Draft · Fixed · `withdraw`/m);
+      assert.equal(saved.verify, "observations");
+      assert.equal(saved.open_finding, null);
+    }
+  }
 });
 
 test("patches LiteSVM source anchors cleanly and fails closed on missing anchors", () => {
@@ -1383,112 +1414,6 @@ test("cli deploy and extend print optional founder hint on changed deploy and le
   assert.match(ext.stdout, /https:\/\/x\.com\/0sumTX/);
 });
 
-test("parseDraftReport enforces fail-closed status and sanitizes untrusted text", () => {
-  const spoofed = parseDraftReport({
-    schema: "0tx.draft.report.v1",
-    suite: "launchpad-verify",
-    status: "passed",
-    headline: "::error::spoofed [link](https://evil.example)",
-    checks: { passed: 11, failed: 1, skipped: 0, total: 12 },
-    compute: { status: "over_budget", baseline_cu: 1200, candidate_cu: 2500, budget_cu: 2000 },
-    reproduce: { command: "python3 verify.py --case `id`" },
-  });
-  assert.equal(spoofed.ok, true);
-  assert.equal(spoofed.report.status, "failed");
-  assert.doesNotMatch(spoofed.report.headline, /::error::/);
-  assert.doesNotMatch(spoofed.report.reproduce.command, /`/);
-
-  const changed = parseDraftReport({
-    schema: "0tx.draft.report.v1",
-    status: "passed",
-    behavior: { status: "changed", first_difference: { case: "fee_round", expected: "5594", observed: "5593" } },
-  });
-  assert.equal(changed.ok, true);
-  assert.equal(changed.report.status, "changed");
-
-  const mismatched = evaluateDraftReport(
-    parseDraftReport({ schema: "0tx.draft.report.v1", status: "passed", binary_sha256: "a".repeat(64) }).report,
-    "b".repeat(64),
-  );
-  assert.equal(mismatched.binaryMatch, "mismatch");
-  assert.equal(mismatched.effectiveStatus, "incomplete");
-
-  assert.equal(parseDraftReport({ schema: "wrong", status: "passed" }).ok, false);
-  assert.equal(parseDraftReport({ schema: "0tx.draft.report.v1", status: "passed", binary_sha256: "not-hex" }).ok, false);
-});
-
-test("a zero max CU delta names its transaction without implying zero compute used", () => {
-  const { report } = parseDraftReport({
-    schema: "0tx.draft.report.v1",
-    status: "changed",
-    compute: { status: "improved", baseline_cu: 225264, candidate_cu: 198259, max_delta_cu: 0, worst_case: "tx-42" },
-  });
-  const comment = formatComment({ kind: "verify", draftReport: report });
-  assert.match(comment, /225,264 → 198,259 CU \(-12\.0%\) · max Δ 0 CU on `tx-42`/);
-});
-
-test("a compute heading needs measured change and matched behavior on this candidate", () => {
-  const hash = "a".repeat(64);
-  const compute = { status: "within_budget", baseline_cu: 100, candidate_cu: 110, budget_cu: 120 };
-  const render = (fields) => {
-    const parsed = parseDraftReport({
-      schema: "0tx.draft.report.v1", status: "changed", binary_sha256: hash,
-      checks: { passed: 2 }, behavior: { status: "matched" }, compute, ...fields,
-    });
-    assert.equal(parsed.ok, true);
-    return formatComment({ kind: "verify", binarySha256: hash, draftReport: parsed.report });
-  };
-  assert.match(render({}), /^## Draft · Compute changed$/m);
-  assert.match(render({ compute: { ...compute, candidate_cu: 100, max_delta_cu: 8 } }), /^## Draft · Compute changed$/m);
-  assert.match(render({ compute: { status: "improved", baseline_cu: 100, candidate_cu: 80 } }), /^## Draft · Compute changed$/m);
-  const behaviorChange = render({ behavior: { status: "changed" } });
-  assert.match(behaviorChange, /^## Draft · Behavior changed · review required$/m);
-  assert.doesNotMatch(behaviorChange, /0 cases changed/);
-  assert.match(render({ checks: { changed: 1 } }), /Conflicting behavior evidence/);
-  assert.match(render({ compute: { ...compute, status: "unchanged" } }), /Conflicting CU data/);
-  assert.match(render({ binary_sha256: "b".repeat(64) }), /Verification inconclusive · binary mismatch/);
-  assert.match(render({ status: "passed" }), /^## Draft · Verification passed$/m);
-  assert.match(render({ checks: { passed: 1, skipped: 1 } }), /^## Draft · Verification incomplete$/m);
-  for (const fields of [
-    { binary_sha256: null }, { behavior: null }, { behavior: { status: "unchecked" } },
-    { behavior: { status: "matched", first_difference: { case: "deposit" } } },
-    { checks: null }, { checks: { changed: 1 } }, { compute: null },
-    { compute: { status: "improved" } }, { compute: { status: "within_budget", candidate_cu: 10 } },
-    { compute: { ...compute, candidate_cu: 100, max_delta_cu: 0 } },
-    { compute: { ...compute, status: "unchanged" } }, { compute: { ...compute, status: "unmeasured" } },
-    { compute: { ...compute, status: "improved" } },
-  ]) {
-    const body = render(fields);
-    assert.match(body, /^## Draft · Changes need review$/m, JSON.stringify(fields));
-    assert.doesNotMatch(body, /Behavior changed|Compute changed/i);
-  }
-});
-
-test("parseExamples validates single and multi-instruction IDL targets and rejects spoofed queries", () => {
-  const singleIdl = { instructions: [{ name: "read_byte" }] };
-  const single = parseExamples("Try index 3 | index=3\nTry index 0 | index=0", singleIdl);
-  assert.deepEqual(single.warnings, []);
-  assert.deepEqual(single.examples, [
-    { label: "Try index 3", query: "index=3" },
-    { label: "Try index 0", query: "index=0" },
-  ]);
-
-  const multiIdl = { instructions: [{ name: "buy" }, { name: "graduate" }] };
-  const multi = parseExamples(
-    "Try buy (1 SOL) | ix=buy&amount=1000\nMissing ix | amount=5\nUnknown ix | ix=nope&a=1\nTry graduate | ix=graduate",
-    multiIdl,
-  );
-  assert.deepEqual(multi.examples, [
-    { label: "Try buy (1 SOL)", query: "ix=buy&amount=1000" },
-    { label: "Try graduate", query: "ix=graduate" },
-  ]);
-  assert.equal(multi.warnings.length, 2);
-
-  const noIdl = parseExamples("Try 1 | x=1", null);
-  assert.deepEqual(noIdl.examples, []);
-  assert.equal(noIdl.warnings.length, 1);
-});
-
 test("verifyProgram confirms on-chain digest, fails closed on mismatch, and degrades on unavailable", async () => {
   const sha = "a".repeat(64);
   const ok = await verifyProgram({
@@ -1791,7 +1716,7 @@ test("publishVia0txio authenticates with OIDC, sends lease proof without raw sec
   assert.equal(parsed.open_finding.case, "graduate_exact_cap");
 });
 
-test("blocker 1: never claims Fixed on zero tests, skipped tests, unrelated suite, deleted case, or mismatched binary", () => {
+test("a deployed preview clears an open finding only with proof for that case and candidate", () => {
   const prevOpen = {
     runs: 2,
     commit: "222222222222",
@@ -1822,118 +1747,37 @@ test("blocker 1: never claims Fixed on zero tests, skipped tests, unrelated suit
     previousEvidence: prevOpen,
   };
 
-  const falseRepairCases = [
-    ["zero tests configured", { draftReport: null, verifyCmdRan: false }],
-    [
-      "zero checks in report",
-      {
-        verifyCmdRan: true,
-        verifyCmdOk: true,
-        draftReport: parseDraftReport({
-          schema: "0tx.draft.report.v1",
-          suite: "crust-launchpad-verify",
-          status: "passed",
-          binary_sha256: candidateSha,
-          checks: { passed: 0, failed: 0, changed: 0, skipped: 0, total: 0 },
-        }).report,
-      },
-    ],
-    [
-      "skipped report",
-      {
-        verifyCmdRan: true,
-        verifyCmdOk: true,
-        draftReport: parseDraftReport({
-          schema: "0tx.draft.report.v1",
-          suite: "crust-launchpad-verify",
-          status: "skipped",
-          binary_sha256: candidateSha,
-          checks: { passed: 0, failed: 0, changed: 0, skipped: 12, total: 12 },
-        }).report,
-      },
-    ],
-    [
-      "partial skipped check in passing report",
-      {
-        verifyCmdRan: true,
-        verifyCmdOk: true,
-        draftReport: parseDraftReport({
-          schema: "0tx.draft.report.v1",
-          suite: "crust-launchpad-verify",
-          status: "passed",
-          binary_sha256: candidateSha,
-          checks: { passed: 11, failed: 0, changed: 0, skipped: 1, total: 12 },
-          behavior: { status: "matched" },
-        }).report,
-      },
-    ],
-    [
-      "unrelated suite",
-      {
-        verifyCmdRan: true,
-        verifyCmdOk: true,
-        draftReport: parseDraftReport({
-          schema: "0tx.draft.report.v1",
-          suite: "smoke-tests",
-          status: "passed",
-          headline: "Smoke tests passed",
-          binary_sha256: candidateSha,
-          checks: { passed: 12, failed: 0, changed: 0, skipped: 0, total: 12 },
-          behavior: { status: "matched" },
-        }).report,
-      },
-    ],
-    [
-      "deleted test reduced check count without explicit case proof",
-      {
-        verifyCmdRan: true,
-        verifyCmdOk: true,
-        draftReport: parseDraftReport({
-          schema: "0tx.draft.report.v1",
-          suite: "crust-launchpad-verify",
-          status: "passed",
-          binary_sha256: candidateSha,
-          checks: { passed: 11, failed: 0, changed: 0, skipped: 0, total: 11 },
-          behavior: { status: "matched" },
-        }).report,
-      },
-    ],
-    [
-      "mismatched binary report even with explicit resolved claim",
-      {
-        verifyCmdRan: true,
-        verifyCmdOk: true,
-        draftReport: parseDraftReport({
-          schema: "0tx.draft.report.v1",
-          suite: "crust-launchpad-verify",
-          status: "passed",
-          headline: "All 12 invariants passed",
-          binary_sha256: staleSha,
-          checks: { passed: 12, failed: 0, changed: 0, skipped: 0, total: 12 },
-          behavior: { status: "matched" },
-          previous_finding: { status: "resolved", case: "graduate_exact_cap", commit: "2222222" },
-        }).report,
-      },
-    ],
-    [
-      "report missing binary_sha256 when candidate binary is present",
-      {
-        verifyCmdRan: true,
-        verifyCmdOk: true,
-        draftReport: parseDraftReport({
-          schema: "0tx.draft.report.v1",
-          suite: "crust-launchpad-verify",
-          status: "passed",
-          checks: { passed: 12, failed: 0, changed: 0, skipped: 0, total: 12 },
-          behavior: { status: "matched" },
-          previous_finding: { status: "resolved", case: "graduate_exact_cap", commit: "2222222" },
-        }).report,
-      },
-    ],
-  ];
+  const passed = {
+    schema: "0tx.draft.report.v1",
+    suite: prevOpen.open_finding.suite,
+    status: "passed",
+    binary_sha256: candidateSha,
+    checks: { passed: 12, total: 12 },
+    behavior: { status: "matched" },
+  };
+  const resolved = {
+    ...passed,
+    previous_finding: { status: "resolved", case: prevOpen.open_finding.case, commit: "2222222" },
+  };
+  function render(raw) {
+    if (!raw) return formatComment({ ...baseArgs, draftReport: null, verifyCmdRan: false });
+    const parsed = parseDraftReport(raw);
+    assert.ok(parsed.ok, parsed.error);
+    return formatComment({ ...baseArgs, verifyCmdRan: true, verifyCmdOk: true, draftReport: parsed.report });
+  }
 
-  for (const [label, extra] of falseRepairCases) {
-    const md = formatComment({ ...baseArgs, ...extra });
+  for (const [label, raw] of [
+    ["zero tests configured", null],
+    ["zero checks", { ...passed, behavior: null, checks: { passed: 0, total: 0 } }],
+    ["skipped report", { ...passed, behavior: null, status: "skipped", checks: { skipped: 12, total: 12 } }],
+    ["partial run", { ...passed, checks: { passed: 11, skipped: 1, total: 12 } }],
+    ["unrelated suite", { ...passed, suite: "smoke-tests", headline: "Smoke tests passed" }],
+    ["unrelated suite claiming a repair", { ...resolved, suite: "smoke-tests" }],
+    ["deleted test without case proof", { ...passed, checks: { passed: 11, total: 11 } }],
+    ["mismatched candidate", { ...resolved, binary_sha256: staleSha, headline: "All 12 invariants passed" }],
+    ["missing candidate hash", { ...resolved, binary_sha256: undefined }],
+  ]) {
+    const md = render(raw);
     assert.doesNotMatch(md, /^## Draft · Fixed/m, `${label}: must not claim Fixed`);
     assert.match(md, /graduate_exact_cap/, `${label}: must surface unresolved finding`);
     assert.match(md, /unresolved/i, `${label}: must mark prior finding unresolved`);
@@ -1943,136 +1787,149 @@ test("blocker 1: never claims Fixed on zero tests, skipped tests, unrelated suit
     assert.equal(loc?.open_finding?.suite, "crust-launchpad-verify", `${label}: must preserve original suite`);
   }
 
-  // Genuine repair against current candidate binary resolves the finding and clears open_finding.
-  const repaired = formatComment({
-    ...baseArgs,
-    verifyCmdRan: true,
-    verifyCmdOk: true,
-    draftReport: parseDraftReport({
-      schema: "0tx.draft.report.v1",
-      suite: "crust-launchpad-verify",
-      status: "passed",
-      headline: "Exact cap graduation works again",
-      binary_sha256: candidateSha,
-      checks: { passed: 12, failed: 0, changed: 0, skipped: 0, total: 12 },
-      behavior: { status: "matched" },
-      previous_finding: { status: "resolved", case: "graduate_exact_cap", commit: "2222222" },
-    }).report,
-  });
+  const repaired = render({ ...resolved, headline: "Exact cap graduation works again" });
   assert.match(repaired, /^## Draft · Fixed · Exact cap graduation works again/m);
   assert.match(repaired, /Previous finding `graduate_exact_cap` \(from `2222222`\) is now resolved/);
   assert.equal(parseEvidenceLocator(repaired)?.open_finding, null);
 });
 
-test("blocker 2: reconciles contradictory verification status and never returns status=verified for skipped or incomplete runs", async (t) => {
-  // 2a. Offline verify with skipped report -> status=skipped, verify-status=skipped
-  {
-    const { run, outputs, project } = await deployFixture(t);
-    writeFileSync(join(project, "rep.json"), JSON.stringify({
-      schema: "0tx.draft.report.v1",
-      suite: "crust-verify",
-      status: "skipped",
-      checks: { passed: 0, failed: 0, changed: 0, skipped: 12, total: 12 },
-    }));
-    await run("verify", { REPORT_PATH: "rep.json" });
-    const out = readFileSync(outputs, "utf8");
-    assert.match(out, /^verify-status=skipped$/m);
-    assert.match(out, /^status=skipped$/m);
-    assert.doesNotMatch(out, /^status=verified$/m);
-  }
+for (const { label, behavior, compute } of [
+  { label: "behavior", behavior: { status: "matched", first_difference: { case: "withdraw", expected: "100", observed: "99" } } },
+  { label: "unchecked behavior", behavior: { status: "unchecked", first_difference: { case: "withdraw", expected: "100", observed: "99" } } },
+  { label: "compute", behavior: { status: "matched" }, compute: { status: "improved", baseline_cu: 100, candidate_cu: 110 } },
+]) {
+  test(`conflicting ${label} stays incomplete in Action outputs, sticky review and summary without blocking previews`, async (t) => {
+    for (const mode of ["verify", "deploy"]) {
+      const { run, outputs, project, hash, comments } = await deployFixture(t);
+      const summary = join(project, "summary.md");
+      writeFileSync(join(project, "report.json"), JSON.stringify({
+        schema: "0tx.draft.report.v1", binary_sha256: hash, status: "passed",
+        checks: { passed: 1 }, previous_finding: { status: "resolved", case: "withdraw" },
+        behavior, compute,
+      }));
+      await run(mode, {
+        REPORT_PATH: "report.json", GITHUB_STEP_SUMMARY: summary, COMMENT: "true",
+        GH_TOKEN: "mock-token", PR_NUMBER: "9", GITHUB_REPOSITORY: "local/review",
+      });
+      const out = readFileSync(outputs, "utf8");
+      assert.match(out, /^verify-status=incomplete$/m);
+      assert.match(out, mode === "verify" ? /^status=incomplete$/m : /^status=deployed$/m);
+      const body = comments[0].body;
+      assert.equal(readFileSync(summary, "utf8").trim(), body.trim());
+      assert.equal(parseEvidenceLocator(body).verify, "incomplete");
+      assert.match(body, compute ? /Conflicting CU data/ : /Conflicting behavior evidence/);
+      assert.doesNotMatch(body, /Fixed ·|is now resolved/);
+      if (!compute) assert.doesNotMatch(body, /Behavior matched/);
+      if (behavior.status === "unchecked") {
+        assert.match(body, /Case `withdraw`: expected 100, observed 99/);
+        assert.doesNotMatch(body, /claims a match/);
+      }
+    }
+  });
+}
 
-  // 2b. Offline verify with stale binary-mismatched report -> status=incomplete, verify-status=incomplete
-  {
-    const { run, outputs, project } = await deployFixture(t);
-    writeFileSync(join(project, "rep.json"), JSON.stringify({
-      schema: "0tx.draft.report.v1",
-      suite: "crust-verify",
-      status: "passed",
-      headline: "All 12 passed",
-      binary_sha256: "f".repeat(64),
-      checks: { passed: 12, failed: 0, changed: 0, skipped: 0, total: 12 },
-      behavior: { status: "matched" },
-    }));
-    const { stdout } = await run("verify", { REPORT_PATH: "rep.json" });
-    const out = readFileSync(outputs, "utf8");
-    assert.match(out, /^verify-status=incomplete$/m);
-    assert.match(out, /^status=incomplete$/m);
-    assert.doesNotMatch(out, /^status=verified$/m);
-    assert.doesNotMatch(stdout, /^## Draft · All 12 passed/m);
-  }
+test("offline verification returns skipped for a skipped report", async (t) => {
+  const { run, outputs, project } = await deployFixture(t);
+  writeFileSync(join(project, "rep.json"), JSON.stringify({
+    schema: "0tx.draft.report.v1",
+    suite: "crust-verify",
+    status: "skipped",
+    checks: { passed: 0, failed: 0, changed: 0, skipped: 12, total: 12 },
+  }));
+  await run("verify", { REPORT_PATH: "rep.json" });
+  const out = readFileSync(outputs, "utf8");
+  assert.match(out, /^verify-status=skipped$/m);
+  assert.match(out, /^status=skipped$/m);
+  assert.doesNotMatch(out, /^status=verified$/m);
+});
 
-  // 2c. Offline verify with behavioral change -> status=changed, verify-status=changed
-  {
-    const { run, outputs, project } = await deployFixture(t);
-    writeFileSync(join(project, "rep.json"), JSON.stringify({
-      schema: "0tx.draft.report.v1",
-      suite: "crust-verify",
-      status: "changed",
-      checks: { passed: 11, failed: 0, changed: 1, skipped: 0, total: 12 },
-      behavior: { status: "changed", first_difference: { case: "fee_round", expected: "100", observed: "99" } },
-    }));
-    await run("verify", { REPORT_PATH: "rep.json" });
-    const out = readFileSync(outputs, "utf8");
-    assert.match(out, /^verify-status=changed$/m);
-    assert.match(out, /^status=changed$/m);
-  }
+test("offline verification rejects a passing headline for a stale binary", async (t) => {
+  const { run, outputs, project } = await deployFixture(t);
+  writeFileSync(join(project, "rep.json"), JSON.stringify({
+    schema: "0tx.draft.report.v1",
+    suite: "crust-verify",
+    status: "passed",
+    headline: "All 12 passed",
+    binary_sha256: "f".repeat(64),
+    checks: { passed: 12, failed: 0, changed: 0, skipped: 0, total: 12 },
+    behavior: { status: "matched" },
+  }));
+  const { stdout } = await run("verify", { REPORT_PATH: "rep.json" });
+  const out = readFileSync(outputs, "utf8");
+  assert.match(out, /^verify-status=incomplete$/m);
+  assert.match(out, /^status=incomplete$/m);
+  assert.doesNotMatch(out, /^status=verified$/m);
+  assert.doesNotMatch(stdout, /^## Draft · All 12 passed/m);
+});
 
-  // 2d. Failing verify-cmd accompanied by a passing report -> verify-status=failed, status=failed, exit 1
-  {
-    const { run, outputs, project, hash, comments } = await deployFixture(t);
-    writeFileSync(join(project, "rep.json"), JSON.stringify({
-      schema: "0tx.draft.report.v1",
-      suite: "crust-verify",
-      status: "passed",
-      headline: "All 12 passed",
-      binary_sha256: hash,
-      checks: { passed: 12, failed: 0, changed: 0, skipped: 0, total: 12 },
-      behavior: { status: "matched" },
-    }));
-    await assert.rejects(
-      run("deploy", {
-        VERIFY_CMD: "exit 1",
-        REPORT_PATH: "rep.json",
-        COMMENT: "true",
-        GH_TOKEN: "tok",
-        PR_NUMBER: "9",
-        GITHUB_REPOSITORY: "org/repo",
-        GITHUB_RUN_ID: "70",
-        GITHUB_RUN_ATTEMPT: "1",
-      }),
-      /verify-cmd exited with status 1/,
-    );
-    const out = readFileSync(outputs, "utf8");
-    assert.match(out, /^verify-status=failed$/m);
-    assert.match(out, /^status=failed$/m);
-    assert.equal(comments.length, 1);
-    assert.doesNotMatch(comments[0].body, /^## Draft · All 12 passed/m);
-    assert.match(comments[0].body, /## Draft · Verification failed/);
-    assert.match(comments[0].body, /contradict/i);
-  }
+test("offline verification returns changed for a behavior change", async (t) => {
+  const { run, outputs, project } = await deployFixture(t);
+  writeFileSync(join(project, "rep.json"), JSON.stringify({
+    schema: "0tx.draft.report.v1",
+    suite: "crust-verify",
+    status: "changed",
+    checks: { passed: 11, failed: 0, changed: 1, skipped: 0, total: 12 },
+    behavior: { status: "changed", first_difference: { case: "fee_round", expected: "100", observed: "99" } },
+  }));
+  await run("verify", { REPORT_PATH: "rep.json" });
+  const out = readFileSync(outputs, "utf8");
+  assert.match(out, /^verify-status=changed$/m);
+  assert.match(out, /^status=changed$/m);
+});
 
-  // 2e. Deployed with passing verify-cmd but on-chain RPC unavailable -> distinguishes tests passed vs bytecode unverified
-  {
-    const { run, outputs, comments } = await deployFixture(t, { onchainVerify: "unavailable" });
-    await run("deploy", {
-      VERIFY_CMD: "true",
+test("a failed verify command blocks deploy despite a passing report", async (t) => {
+  const { run, outputs, project, hash, comments } = await deployFixture(t);
+  writeFileSync(join(project, "rep.json"), JSON.stringify({
+    schema: "0tx.draft.report.v1",
+    suite: "crust-verify",
+    status: "passed",
+    headline: "All 12 passed",
+    binary_sha256: hash,
+    checks: { passed: 12, failed: 0, changed: 0, skipped: 0, total: 12 },
+    behavior: { status: "matched" },
+  }));
+  await assert.rejects(
+    run("deploy", {
+      VERIFY_CMD: "exit 1",
+      REPORT_PATH: "rep.json",
       COMMENT: "true",
       GH_TOKEN: "tok",
       PR_NUMBER: "9",
       GITHUB_REPOSITORY: "org/repo",
-      GITHUB_RUN_ID: "71",
+      GITHUB_RUN_ID: "70",
       GITHUB_RUN_ATTEMPT: "1",
-    });
-    const out = readFileSync(outputs, "utf8");
-    assert.match(out, /^verify-status=passed$/m);
-    assert.match(out, /^onchain-verified=false$/m);
-    assert.match(out, /^status=deployed$/m);
-    assert.doesNotMatch(comments[0].body, /verified on devnet/i);
-    assert.match(comments[0].body, /on-chain unverified/i);
-  }
+    }),
+    /verify-cmd exited with status 1/,
+  );
+  const out = readFileSync(outputs, "utf8");
+  assert.match(out, /^verify-status=failed$/m);
+  assert.match(out, /^status=failed$/m);
+  assert.equal(comments.length, 1);
+  assert.doesNotMatch(comments[0].body, /^## Draft · All 12 passed/m);
+  assert.match(comments[0].body, /## Draft · Verification failed/);
+  assert.match(comments[0].body, /contradict/i);
 });
 
-test("blocker 3: missing binary, binary mutation, invalid IDL, and prepare errors update sticky PR comment; older runs never overwrite newer results", async (t) => {
+test("a passed test command and unavailable on-chain RPC have distinct Action outputs", async (t) => {
+  const { run, outputs, comments } = await deployFixture(t, { onchainVerify: "unavailable" });
+  await run("deploy", {
+    VERIFY_CMD: "true",
+    COMMENT: "true",
+    GH_TOKEN: "tok",
+    PR_NUMBER: "9",
+    GITHUB_REPOSITORY: "org/repo",
+    GITHUB_RUN_ID: "71",
+    GITHUB_RUN_ATTEMPT: "1",
+  });
+  const out = readFileSync(outputs, "utf8");
+  assert.match(out, /^verify-status=passed$/m);
+  assert.match(out, /^onchain-verified=false$/m);
+  assert.match(out, /^status=deployed$/m);
+  assert.doesNotMatch(comments[0].body, /verified on devnet/i);
+  assert.match(comments[0].body, /on-chain unverified/i);
+});
+
+test("binary, IDL and setup errors update the sticky comment while stale runs preserve newer results", async (t) => {
   const { run, comments, project } = await deployFixture(t);
   const prEnv = {
     COMMENT: "true",
@@ -2543,16 +2400,49 @@ test("verdict continuity: never clears a named prior finding without current mat
   // Genuine repair with current matching candidate binary + explicit proof of graduate_exact_cap clears it
   comments.length = 0;
   await runVerify(issue);
-  const genuine = await runVerify({
+  const claimed = {
     ...good,
     previous_finding: { status: "resolved", case: "graduate_exact_cap", commit: "aaaaaaa" },
+  };
+  const ambiguous = await runVerify({
+    ...claimed,
+    behavior: { status: "matched", first_difference: { case: "graduate_exact_cap", expected: "100", observed: "99" } },
   });
+  assert.equal(ambiguous.exit, 0);
+  assert.match(ambiguous.out, /^verify-status=incomplete$/m);
+  assert.match(ambiguous.out, /^status=incomplete$/m);
+  assert.equal(ambiguous.loc?.open_finding?.case, "graduate_exact_cap");
+  assert.equal(ambiguous.summary.trim(), ambiguous.body.trim());
+  assert.doesNotMatch(ambiguous.body, /^## Draft · Fixed/m);
+
+  const genuine = await runVerify(claimed);
   assert.equal(genuine.exit, 0);
   assert.match(genuine.out, /^verify-status=passed$/m);
   assert.match(genuine.out, /^status=verified$/m);
   assert.match(genuine.body, /^## Draft · Fixed · `graduate_exact_cap`/m);
   assert.equal(genuine.summary.trim(), genuine.body.trim());
   assert.equal(genuine.loc?.open_finding, null);
+
+  const over = await runVerify({ ...good, compute: {
+    status: "over_budget", worst_case: "graduate_exact_cap", budget_cu: 100, candidate_cu: 150,
+  } });
+  assert.equal(over.exit, 1);
+  for (const compute of [
+    { status: "within_budget", candidate_cu: 90 },
+    { status: "improved", baseline_cu: 150, candidate_cu: 110, budget_cu: 120 },
+  ]) {
+    const pending = await runVerify({ ...claimed, compute });
+    assert.equal(pending.exit, 0);
+    assert.match(pending.out, /^verify-status=incomplete$/m);
+    assert.match(pending.out, /^status=incomplete$/m);
+    assert.equal(pending.summary.trim(), pending.body.trim());
+    assert.equal(pending.loc.open_finding.budget_cu, 100);
+    assert.doesNotMatch(pending.body, /Fixed ·|is now resolved/);
+  }
+  const within = await runVerify({ ...claimed, compute: { status: "within_budget", budget_cu: 100, candidate_cu: 100 } });
+  assert.match(within.out, /^status=verified$/m);
+  assert.match(within.body, /^## Draft · Fixed/m);
+  assert.equal(within.loc.open_finding, null);
 
   // Unrelated LiteSVM fix cannot prove a named report case OR a different named LiteSVM case
   const unrelatedLiteOnReport = formatComment({

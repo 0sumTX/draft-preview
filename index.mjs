@@ -15,9 +15,8 @@ import {
   directIdentity,
   encryptLease,
   extendLease,
-  formatComment,
+  renderReview,
   padBinary,
-  parseEvidenceLocator,
   prepareLease,
   uploadAndWait,
   uploadIdlFile,
@@ -28,7 +27,7 @@ import {
 } from "./lib.mjs";
 import { automaticCap, buildProgram, readWorkspaceFile } from "./program.mjs";
 import { withSurfpool } from "./surfpool.mjs";
-import { MAX_REPORT_BYTES, parseDraftReport, parseExamples, reconcileVerification } from "./report.mjs";
+import { MAX_REPORT_BYTES, parseDraftReport, parseExamples, reconcileVerification, verifyActionStatusFor } from "./report.mjs";
 
 const [command] = process.argv.slice(2);
 assert(["identity", "prepare", "deploy", "verify", "close", "extend"].includes(command), "usage: index.mjs identity|prepare|deploy|verify|close|extend");
@@ -150,7 +149,13 @@ function readIdl(workDir, input) {
   return idl;
 }
 
-function readReport(workDir, input) {
+function readReport(workDir, input, commandFailed) {
+  if (!input) return null;
+  if (!existsSync(resolve(workDir, input))) {
+    // A failed command is the primary error when it never wrote a report.
+    if (commandFailed) return null;
+    throw new Error(`report-path file not found at ${input}`);
+  }
   const parsed = readWorkspaceJson(workDir, input, { maxBytes: MAX_REPORT_BYTES, label: "report-path" });
   const checked = parseDraftReport(parsed);
   if (!checked.ok) throw new Error(`Invalid report-path: ${checked.error}`);
@@ -166,7 +171,7 @@ function resolvePrNumber() {
   return null;
 }
 
-async function maybeComment(reportObj, { runId = "", runAttempt = "", prHeadSha = null } = {}) {
+async function maybeComment(reportObj) {
   if (!envBool("COMMENT", true)) return null;
   const prNumber = resolvePrNumber();
   const repo = envStr("GITHUB_REPOSITORY");
@@ -177,19 +182,19 @@ async function maybeComment(reportObj, { runId = "", runAttempt = "", prHeadSha 
   try {
     // ponytail: automatic OIDC publishing to /draft/v1/github/comment stays off until the server relay ships.
     const token = envStr("GH_TOKEN");
-    if (!token) return formatComment({ ...reportObj, historyUnavailable: true });
+    if (!token) return renderReview({ ...reportObj, historyUnavailable: true });
     const result = await upsertPrComment({
       githubApiUrl: envStr("GITHUB_API_URL", "https://api.github.com"),
       repo,
       prNumber,
       token,
-      runId: runId || null,
-      runAttempt: runAttempt || null,
-      prHeadSha: reportObj.kind === "closed" ? null : prHeadSha,
+      runId: reportObj.runId ?? null,
+      runAttempt: reportObj.runAttempt ?? null,
+      prHeadSha: reportObj.kind === "closed" ? null : reportObj.prHeadSha ?? null,
       commentScope: reportObj.commentScope,
       body: (previousEvidence) => {
-        rendered = formatComment({ ...reportObj, previousEvidence });
-        return rendered;
+        rendered = renderReview({ ...reportObj, previousEvidence });
+        return rendered.body;
       },
     });
     if (result.action === "skipped_stale") {
@@ -205,33 +210,86 @@ async function maybeComment(reportObj, { runId = "", runAttempt = "", prHeadSha 
     // Never mask the underlying build/verify/deploy error if GitHub commenting itself fails.
     console.log(`::warning::Skipped PR comment (${err instanceof Error ? err.message : String(err)}).`);
   }
-  return rendered ?? formatComment({ ...reportObj, historyUnavailable: true });
+  return rendered ?? renderReview({ ...reportObj, historyUnavailable: true });
 }
 
-async function publishSummaryAndComment(reportObj, commentOpts) {
+async function publishSummaryAndComment(reportObj) {
   const trace = reportObj.surfpool;
   if (trace) setOutputs({
     "surfpool-invocations": trace.calls,
     "surfpool-max-cu": trace.maxCu ?? "",
   });
-  const body = await maybeComment(reportObj, commentOpts) ?? formatComment(reportObj);
-  appendSummary(body);
-  const evidence = parseEvidenceLocator(body);
+  const review = await maybeComment(reportObj) ?? renderReview(reportObj);
+  appendSummary(review.body);
   if (trace) setOutputs({
-    "surfpool-diagnosis": evidence?.diagnosis ? JSON.stringify(evidence.diagnosis) : "",
-    "surfpool-contention": evidence?.contention ? JSON.stringify(evidence.contention) : "",
+    "surfpool-diagnosis": review.diagnosis ? JSON.stringify(review.diagnosis) : "",
+    "surfpool-contention": review.contention ? JSON.stringify(review.contention) : "",
   });
-  if (reportObj.kind !== "closed") setOutputs({"coverage-warning": Boolean(evidence?.coverageWarning)});
-  if (evidence?.coverageWarning) console.log("::warning::Draft flagged a test coverage change. Review the evidence in the job summary.");
-  return { body, verifyStatus: evidence?.verify ?? null };
+  if (reportObj.kind !== "closed") setOutputs({ "coverage-warning": review.coverageWarning });
+  if (review.coverageWarning) console.log("::warning::Draft flagged a test coverage change. Review the evidence in the job summary.");
+  return review;
 }
 
-const verifyActionStatusFor = (verifyStatus) =>
-  verifyStatus === "passed"
-    ? "verified"
-    : verifyStatus === "untested" || verifyStatus === "skipped"
-      ? "skipped"
-      : verifyStatus;
+function buildEnvironment() {
+  const buildEnv = { ...process.env };
+  for (const secretKey of [
+    "GH_TOKEN",
+    "GITHUB_TOKEN",
+    "LEASE_KEY",
+    "LEASE_FILE",
+    "LEASE_ENC_FILE",
+    "ACTIONS_ID_TOKEN_REQUEST_URL",
+    "ACTIONS_ID_TOKEN_REQUEST_TOKEN",
+  ]) {
+    delete buildEnv[secretKey];
+  }
+  return buildEnv;
+}
+
+function runLiteSvmCheck({ workDir, input, idlPath, check, buildEnv }) {
+  const receiptTmpDir = mkdtempSync(join(tmpdir(), "draft-receipt-"));
+  try {
+    const receiptOut = envStr("LITESVM_RECEIPT_PATH")
+      ? resolve(workDir, envStr("LITESVM_RECEIPT_PATH"))
+      : join(receiptTmpDir, "receipt.json");
+    const args = [
+      fileURLToPath(new URL("./litesvm.mjs", import.meta.url)),
+      "--receipt",
+      receiptOut,
+    ];
+    if (input) args.push("--so", resolve(workDir, input));
+    if (idlPath) args.push("--idl", resolve(workDir, idlPath));
+    const basePath = envStr("LITESVM_BASE_RECEIPT");
+    if (basePath) args.push("--base", resolve(workDir, basePath));
+    if (check === "strict") args.push("--strict");
+    const child = spawnSync(process.execPath, args, { cwd: workDir, stdio: "inherit", env: buildEnv });
+    const receipt = existsSync(receiptOut) ? JSON.parse(readFileSync(receiptOut, "utf8")) : null;
+    return { receipt, status: child.status };
+  } finally {
+    rmSync(receiptTmpDir, { recursive: true, force: true });
+  }
+}
+
+function verificationFailure({ drEval: evaluation, verifyStatus }, evidence, checkName, verifyExit) {
+  const { draftReport, eventLayout, verifyCmdOk, testReceipt } = evidence;
+  if (!evaluation?.blocking && verifyCmdOk && eventLayout && eventLayout.status !== "matched") {
+    return { failedStage: "events", failureReason: describeEvents(eventLayout) };
+  }
+  const failedStage = !evaluation?.blocking && verifyCmdOk && testReceipt ? "litesvm" : "verify";
+  let failureReason;
+  if (evaluation?.overBudget) {
+    failureReason = "Compute budget exceeded in verification report. Upload stopped.";
+  } else if (draftReport?.previous_finding?.status === "still_failing") {
+    failureReason = `Previous finding ${draftReport.previous_finding.case || "report"} is still failing. Upload stopped.`;
+  } else if (draftReport?.findings?.some(finding => finding.severity === "error")) {
+    failureReason = "Verification report contains a blocking error finding. Upload stopped.";
+  } else if (!verifyCmdOk) {
+    failureReason = `${checkName} exited with status ${verifyExit}. Upload stopped.`;
+  } else {
+    failureReason = `Verification report status is ${evaluation?.effectiveStatus ?? verifyStatus}. Upload stopped.`;
+  }
+  return { failedStage, failureReason };
+}
 
 async function main() {
   if (command === "identity") {
@@ -289,46 +347,18 @@ async function main() {
 
   async function publishFailure(details) {
     commentPublished = true;
-    const { verifyStatus } = reconcileVerification({
-      eventLayout: ctx.eventLayout,
-      draftReport: details.draftReport ?? null,
-      binarySha256: details.binarySha256 ?? null,
-      testReceipt: details.testReceipt ?? null,
-      litesvmStrict: check === "strict",
-      verifyCmdRan: Boolean(details.verifyCmdRan),
-      verifyCmdOk: details.verifyCmdOk !== false,
-      surfpool: ctx.surfpool,
-      failedStage: details.failedStage,
-    });
     const reportObj = {
       kind: "failed",
-      failedStage: details.failedStage,
-      failureReason: details.failureReason,
-      expectedHashMatched: Boolean(details.expectedHashMatched),
-      binaryBytes: details.binaryBytes,
-      binarySha256: details.binarySha256,
-      testReceipt: details.testReceipt,
+      ...details,
       litesvmStrict: check === "strict",
-      draftReport: details.draftReport,
-      verifyCmdRan: details.verifyCmdRan,
-      verifyCmdOk: details.verifyCmdOk,
-      onchainVerification: details.onchainVerification,
-      programId: details.programId,
-      explorer: details.explorer,
-      leaseId: details.leaseId,
-      expiresAt: details.expiresAt,
       persistent: Boolean(leaseKey),
       ...ctx,
     };
-    const published = await publishSummaryAndComment(reportObj, {
-      runId: ctx.runId ?? "",
-      runAttempt: ctx.runAttempt ?? "",
-      prHeadSha: ctx.prHeadSha ?? null,
-    });
+    const published = await publishSummaryAndComment(reportObj);
     setOutputs({
       ...(details.binarySha256 ? { "binary-sha256": details.binarySha256 } : {}),
       "litesvm-status": details.testReceipt?.summary?.status ?? "",
-      "verify-status": published.verifyStatus ?? verifyStatus,
+      "verify-status": published.verifyStatus,
       ...(details.onchainVerification ? { "onchain-verified": String(Boolean(details.onchainVerification.verified)) } : {}),
       status: "failed",
     });
@@ -358,18 +388,7 @@ async function main() {
     throw err;
   }
 
-  const buildEnv = { ...process.env };
-  for (const secretKey of [
-    "GH_TOKEN",
-    "GITHUB_TOKEN",
-    "LEASE_KEY",
-    "LEASE_FILE",
-    "LEASE_ENC_FILE",
-    "ACTIONS_ID_TOKEN_REQUEST_URL",
-    "ACTIONS_ID_TOKEN_REQUEST_TOKEN",
-  ]) {
-    delete buildEnv[secretKey];
-  }
+  const buildEnv = buildEnvironment();
   let paddingBytes = 0;
   function readBinary() {
     const file = resolve(workDir, input);
@@ -441,11 +460,7 @@ async function main() {
       recoveredSol: res.recoveredSol,
       ...ctx,
     };
-    await publishSummaryAndComment(reportObj, {
-      runId: ctx.runId ?? "",
-      runAttempt: ctx.runAttempt ?? "",
-      prHeadSha: null,
-    });
+    await publishSummaryAndComment(reportObj);
     setOutputs({
       "lease-id": lease.id,
       "program-id": lease.program_id,
@@ -464,6 +479,31 @@ async function main() {
   let verifyCmdRan = false;
   let verifyCmdOk = true;
   let draftReport = null;
+
+  function verificationEvidence() {
+    return {
+      binaryBytes: binary?.length,
+      binarySha256,
+      expectedHashMatched: Boolean(expectedSha256),
+      testReceipt,
+      litesvmStrict: check === "strict",
+      draftReport,
+      verifyCmdRan,
+      verifyCmdOk,
+    };
+  }
+
+  async function verifyBinaryUnchanged(stage) {
+    if (!binary) return;
+    try {
+      if (binary.equals(readBinary())) return;
+    } catch {
+      // A missing or unreadable candidate after a check is also a mutation.
+    }
+    const failureReason = `Program changed during ${stage}. Upload stopped.`;
+    await publishFailure({ ...verificationEvidence(), failedStage: "binary", failureReason });
+    throw new Error(failureReason);
+  }
 
   try {
     if (!isVerifyOnly) {
@@ -512,72 +552,16 @@ async function main() {
     }
 
     if (check !== "off") {
-      const receiptTmpDir = mkdtempSync(join(tmpdir(), "draft-receipt-"));
-      try {
-        const receiptOut = envStr("LITESVM_RECEIPT_PATH")
-          ? resolve(workDir, envStr("LITESVM_RECEIPT_PATH"))
-          : join(receiptTmpDir, "receipt.json");
-        const args = [
-          fileURLToPath(new URL("./litesvm.mjs", import.meta.url)),
-          "--receipt",
-          receiptOut,
-        ];
-        if (input) args.push("--so", resolve(workDir, input));
-        if (idlPath) args.push("--idl", resolve(workDir, idlPath));
-        const basePath = envStr("LITESVM_BASE_RECEIPT");
-        if (basePath) args.push("--base", resolve(workDir, basePath));
-        if (check === "strict") args.push("--strict");
-        const child = spawnSync(process.execPath, args, { cwd: workDir, stdio: "inherit", env: buildEnv });
-        if (existsSync(receiptOut)) {
-          testReceipt = JSON.parse(readFileSync(receiptOut, "utf8"));
-        }
-        if (child.status === 2) {
-          const reason = "LiteSVM check found confirmed test-integrity issues. Upload stopped.";
-          await publishFailure({
-            failedStage: "litesvm",
-            failureReason: reason,
-            binaryBytes: binary?.length,
-            binarySha256,
-            expectedHashMatched: Boolean(expectedSha256),
-            testReceipt,
-          });
-          throw new Error(reason);
-        }
-        if (child.status !== 0) {
-          const reason = "LiteSVM check could not complete. Upload stopped.";
-          await publishFailure({
-            failedStage: "litesvm",
-            failureReason: reason,
-            binaryBytes: binary?.length,
-            binarySha256,
-            expectedHashMatched: Boolean(expectedSha256),
-            testReceipt,
-          });
-          throw new Error(reason);
-        }
-        if (binary) {
-          let currentBin = null;
-          try {
-            currentBin = readBinary();
-          } catch {
-            // Missing/corrupted binary after LiteSVM check counts as mutation.
-          }
-          if (!currentBin || !binary.equals(currentBin)) {
-            const reason = "Program changed during the LiteSVM check. Upload stopped.";
-            await publishFailure({
-              failedStage: "binary",
-              failureReason: reason,
-              binaryBytes: binary.length,
-              binarySha256,
-              expectedHashMatched: Boolean(expectedSha256),
-              testReceipt,
-            });
-            throw new Error(reason);
-          }
-        }
-      } finally {
-        rmSync(receiptTmpDir, { recursive: true, force: true });
+      const { receipt, status } = runLiteSvmCheck({ workDir, input, idlPath, check, buildEnv });
+      testReceipt = receipt;
+      if (status !== 0) {
+        const failureReason = status === 2
+          ? "LiteSVM check found confirmed test-integrity issues. Upload stopped."
+          : "LiteSVM check could not complete. Upload stopped.";
+        await publishFailure({ ...verificationEvidence(), failedStage: "litesvm", failureReason });
+        throw new Error(failureReason);
       }
+      await verifyBinaryUnchanged("the LiteSVM check");
     }
 
     let verifyExit = 0;
@@ -609,8 +593,10 @@ async function main() {
           }, runCheck);
         } catch (err) {
           await publishFailure({
-            failedStage: verifyCmdRan ? "binary" : "prepare", failureReason: err.message, binaryBytes: binary?.length, binarySha256,
-            testReceipt, verifyCmdRan, verifyCmdOk: ctx.surfpool?.commandOk ?? false,
+            ...verificationEvidence(),
+            failedStage: verifyCmdRan ? "binary" : "prepare",
+            failureReason: err.message,
+            verifyCmdOk: ctx.surfpool?.commandOk ?? false,
           });
           throw err;
         }
@@ -618,28 +604,7 @@ async function main() {
         verifyExit = await runCheck();
       }
       verifyCmdOk = verifyExit === 0;
-      if (binary) {
-        let currentBin = null;
-        try {
-          currentBin = readBinary();
-        } catch {
-          // Missing/corrupted binary after verify-cmd counts as mutation.
-        }
-        if (!currentBin || !binary.equals(currentBin)) {
-          const reason = `Program changed during ${checkName}. Upload stopped.`;
-          await publishFailure({
-            failedStage: "binary",
-            failureReason: reason,
-            binaryBytes: binary.length,
-            binarySha256,
-            expectedHashMatched: Boolean(expectedSha256),
-            testReceipt,
-            verifyCmdRan,
-            verifyCmdOk,
-          });
-          throw new Error(reason);
-        }
-      }
+      await verifyBinaryUnchanged(checkName);
     }
 
     const rollbackPath = envStr("ROLLBACK_RECEIPT");
@@ -652,107 +617,39 @@ async function main() {
       }
     }
 
-    if (reportPath) {
-      const resolvedReport = resolve(workDir, reportPath);
-      if (existsSync(resolvedReport)) {
-        try {
-          draftReport = readReport(workDir, reportPath);
-        } catch (err) {
-          const reason = err instanceof Error ? err.message : String(err);
-          await publishFailure({
-            failedStage: verifyCmdRan && !verifyCmdOk ? "verify" : "report",
-            failureReason: reason,
-            binaryBytes: binary?.length,
-            binarySha256,
-            expectedHashMatched: Boolean(expectedSha256),
-            testReceipt,
-            verifyCmdRan,
-            verifyCmdOk,
-          });
-          throw err;
-        }
-      } else if (!verifyCmdRan || verifyCmdOk) {
-        const reason = `report-path file not found at ${reportPath}`;
-        await publishFailure({
-          failedStage: "report",
-          failureReason: reason,
-          binaryBytes: binary?.length,
-          binarySha256,
-          expectedHashMatched: Boolean(expectedSha256),
-          testReceipt,
-          verifyCmdRan,
-          verifyCmdOk,
-        });
-        throw new Error(reason);
-      }
+    const commandFailed = verifyCmdRan && !verifyCmdOk;
+    try {
+      draftReport = readReport(workDir, reportPath, commandFailed);
+    } catch (err) {
+      await publishFailure({
+        ...verificationEvidence(),
+        failedStage: commandFailed ? "verify" : "report",
+        failureReason: err instanceof Error ? err.message : String(err),
+      });
+      throw err;
     }
 
     if (checkEventLayout) {
       ctx.eventLayout = checkEvents(workDir, envStr("EVENT_SOURCE"), envStr("READER_IDL"));
       setOutputs({ "event-layout": JSON.stringify(ctx.eventLayout) });
     }
-    const reconciled = reconcileVerification({
-      eventLayout: ctx.eventLayout,
-      draftReport,
-      surfpool: ctx.surfpool,
-      binarySha256,
-      testReceipt,
-      litesvmStrict: check === "strict",
-      verifyCmdRan,
-      verifyCmdOk,
-    });
-    const { drEval, verifyStatus, blocking } = reconciled;
-    if ((verifyCmdRan && !verifyCmdOk) || blocking) {
-      const hasErrorFinding = Boolean(draftReport?.findings?.some((f) => f.severity === "error"));
-      const eventBlocked = ctx.eventLayout && ctx.eventLayout.status !== "matched" && !drEval?.blocking && verifyCmdOk;
-      const reason = eventBlocked ? describeEvents(ctx.eventLayout) : drEval?.overBudget
-        ? "Compute budget exceeded in verification report. Upload stopped."
-        : draftReport?.previous_finding?.status === "still_failing"
-          ? `Previous finding ${draftReport.previous_finding.case || "report"} is still failing. Upload stopped.`
-          : hasErrorFinding
-            ? "Verification report contains a blocking error finding. Upload stopped."
-            : verifyCmdRan && !verifyCmdOk
-              ? `${checkName} exited with status ${verifyExit}. Upload stopped.`
-              : `Verification report status is ${drEval?.effectiveStatus ?? verifyStatus}. Upload stopped.`;
-      await publishFailure({
-        failedStage: eventBlocked ? "events" : !drEval?.blocking && verifyCmdOk && testReceipt ? "litesvm" : "verify",
-        failureReason: reason,
-        binaryBytes: binary?.length,
-        binarySha256,
-        expectedHashMatched: Boolean(expectedSha256),
-        testReceipt,
-        draftReport,
-        verifyCmdRan,
-        verifyCmdOk,
-      });
-      throw new Error(reason);
+    const evidence = { ...verificationEvidence(), ...ctx };
+    const verdict = reconcileVerification(evidence);
+    if (verdict.blocking) {
+      const failure = verificationFailure(verdict, evidence, checkName, verifyExit);
+      await publishFailure({ ...evidence, ...failure });
+      throw new Error(failure.failureReason);
     }
 
     if (isVerifyOnly) {
-      const reportObj = {
-        kind: "verify",
-        expectedHashMatched: Boolean(expectedSha256),
-        binaryBytes: binary?.length,
-        binarySha256,
-        testReceipt,
-        litesvmStrict: check === "strict",
-        draftReport,
-        verifyCmdRan,
-        verifyCmdOk,
-        ...ctx,
-      };
+      const reportObj = { kind: "verify", ...evidence };
       commentPublished = true;
-      const published = await publishSummaryAndComment(reportObj, {
-        runId: ctx.runId ?? "",
-        runAttempt: ctx.runAttempt ?? "",
-        prHeadSha: ctx.prHeadSha ?? null,
-      });
-      const finalVerifyStatus = published.verifyStatus ?? verifyStatus;
+      const { verifyStatus } = await publishSummaryAndComment(reportObj);
       setOutputs({
         ...(binarySha256 ? { "binary-sha256": binarySha256 } : {}),
         "litesvm-status": testReceipt?.summary?.status ?? "",
-        "verify-status": finalVerifyStatus,
-        status: verifyActionStatusFor(finalVerifyStatus),
+        "verify-status": verifyStatus,
+        status: verifyActionStatusFor(verifyStatus),
       });
       return;
     }
@@ -765,13 +662,7 @@ async function main() {
         await publishFailure({
           failedStage: "idl",
           failureReason: err instanceof Error ? err.message : String(err),
-          binaryBytes: binary?.length,
-          binarySha256,
-          expectedHashMatched: Boolean(expectedSha256),
-          testReceipt,
-          draftReport,
-          verifyCmdRan,
-          verifyCmdOk,
+          ...evidence,
         });
         throw err;
       }
@@ -786,13 +677,7 @@ async function main() {
       await publishFailure({
         failedStage: "deploy",
         failureReason: err instanceof Error ? err.message : String(err),
-        binaryBytes: binary.length,
-        binarySha256,
-        expectedHashMatched: Boolean(expectedSha256),
-        testReceipt,
-        draftReport,
-        verifyCmdRan,
-        verifyCmdOk,
+        ...evidence,
         programId: lease.program_id,
         explorer: `https://explorer.solana.com/address/${lease.program_id}?cluster=devnet`,
         leaseId: lease.id,
@@ -813,13 +698,9 @@ async function main() {
       await publishFailure({
         failedStage: "onchain_verify",
         failureReason: reason,
+        ...evidence,
         binaryBytes: uploaded.binaryBytes,
         binarySha256: uploaded.binarySha256,
-        expectedHashMatched: Boolean(expectedSha256),
-        testReceipt,
-        draftReport,
-        verifyCmdRan,
-        verifyCmdOk,
         onchainVerification,
         programId: lease.program_id,
         explorer: uploaded.status.explorer ?? `https://explorer.solana.com/address/${lease.program_id}?cluster=devnet`,
@@ -888,12 +769,12 @@ async function main() {
 
     const reportObj = {
       kind: "deployed",
+      ...evidence,
       changed: uploaded.changed,
       deployKind,
       programId: lease.program_id,
       explorer,
       previewUrl,
-      expectedHashMatched: Boolean(expectedSha256),
       uploadVerification: uploaded.uploadVerification,
       onchainVerification,
       canSimulate,
@@ -909,23 +790,13 @@ async function main() {
       deployTxUrl,
       binaryBytes: uploaded.binaryBytes,
       binarySha256: uploaded.binarySha256,
-      testReceipt,
-      litesvmStrict: check === "strict",
-      draftReport,
-      verifyCmdRan,
-      verifyCmdOk,
       leaseId: lease.id,
       ...terms,
       persistent: Boolean(leaseKey),
-      ...ctx,
     };
 
     commentPublished = true;
-    const published = await publishSummaryAndComment(reportObj, {
-      runId: ctx.runId ?? "",
-      runAttempt: ctx.runAttempt ?? "",
-      prHeadSha: ctx.prHeadSha ?? null,
-    });
+    const published = await publishSummaryAndComment(reportObj);
     setOutputs({
       ...leaseOutputs(lease, terms),
       "explorer-url": explorer,
@@ -942,7 +813,7 @@ async function main() {
       "upload-verification": uploaded.uploadVerification,
       "onchain-verified": String(Boolean(onchainVerification.verified)),
       "litesvm-status": testReceipt?.summary?.status ?? "",
-      "verify-status": published.verifyStatus ?? verifyStatus,
+      "verify-status": published.verifyStatus,
       status: uploaded.status.status,
     });
     if (idlError) throw idlError;
@@ -952,12 +823,7 @@ async function main() {
       await publishFailure({
         failedStage: lease ? "verify" : "prepare",
         failureReason: err instanceof Error ? err.message : String(err),
-        binaryBytes: binary?.length,
-        binarySha256,
-        testReceipt,
-        draftReport,
-        verifyCmdRan,
-        verifyCmdOk,
+        ...verificationEvidence(),
       });
     }
     throw err;

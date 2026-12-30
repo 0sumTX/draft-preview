@@ -461,7 +461,10 @@ Have your existing test or verification script write JSON to `$DRAFT_REPORT_PATH
 
 - `status`: `passed` | `changed` | `failed` | `incomplete` | `skipped` (fail-closed: `checks.failed > 0`, `behavior.status == "failed"`, `compute.status == "over_budget"`, `compute.candidate_cu > compute.budget_cu`, `findings[].severity == "error"`, `previous_finding.status == "still_failing"`, or a non-zero `verify-cmd` exit overrides `passed` to `failed`; zero checks or skipped checks cannot pass cleanly; incomplete reports with changed cases remain `incomplete`; offline `verify` mode sets `status=verified` only when `verify-status=passed`).
 - `binary_sha256` (optional): cross-checked against the exact candidate `.so` digest. A mismatch degrades the report to `incomplete` so a stale report can never mark a new binary verified or claim repair.
-- `behavior.first_difference`: `{ "case", "expected", "observed", "impact" }` surfaces the first concrete regression or policy change directly in the comment headline.
+- **Contradictory evidence cannot prove a repair.** An otherwise passing report becomes `incomplete` and the prior finding stays open. Explicit changes still require review. Failures still block uploads. An incomplete report alone allows a devnet preview.
+- `behavior.first_difference` describes the first difference with `case`, `expected`, `observed` and `impact`. A difference contradicts a `matched` result. For `unchecked` behavior, Draft shows the difference and marks verification `incomplete` unless a failure takes precedence.
+- `compute.status` must agree with the measurements. For a reported pair, `improved` requires a lower candidate value. A changed pair or a nonzero per-case delta contradicts `unchanged`. A candidate measurement or delta contradicts `unmeasured`.
+- Draft saves the original `compute.budget_cu` with an open budget finding. To resolve it, report a measured `compute.candidate_cu` at or below both the original and current budgets. If either budget or the measurement is missing, the finding stays open.
 - `compute.max_delta_cu` is the largest signed difference in CU (candidate minus baseline). When supplied, `compute.worst_case` should identify that same case. The percentage beside the CU pair compares the two reported values. Label any separate per-transaction statistic in the summary.
 - `previous_finding`: `{ "status": "resolved" | "still_failing", "case", "commit" }` surfaces a resolved fix only when current matching candidate evidence and explicit case proof confirm the original failing check passed. Matching suite names, check counts, generic passing commands, or unrelated fixes do not clear a named finding, and unresolved findings are preserved across other failures, skips, and inconclusive runs.
 - `findings`: up to 10 `{ "severity": "error" | "warn" | "info", "title", "detail" }` entries.
@@ -483,7 +486,7 @@ For Rust Cargo workspaces using crates.io LiteSVM (`0.11`–`0.18+`), set `lites
 
 - **Loaded vs. invoked deploy binary:** hashes every loaded `.so` in `add_program` and checks whether the exact `so-path` binary was loaded and invoked (`loaded_and_invoked`, `loaded_not_invoked`, or `not_loaded`).
 - **Confirmed issues vs. observations:** flags pre-program rejections behind bare `.is_err()` (such as `AlreadyProcessed`), uninvoked/unloaded deploy binaries, and CPI signer leaks in downgrade tests as **confirmed** issues; decodes custom program errors behind `.is_err()` and lists skipped feature-gated Cargo `[[test]]` targets as **observations**.
-- **Baseline diff (`litesvm-base`):** prioritizes introduced regressions and resolved fixes while collapsing existing baseline items.
+- With `litesvm-base`, Draft prioritizes introduced regressions and resolved findings. A prior finding tracked by test name stays open while that test still has an active finding.
 
 | Mode | Behavior |
 | --- | --- |

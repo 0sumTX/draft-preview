@@ -54,6 +54,100 @@ function optSignedInt(v) {
   return v;
 }
 
+function parseChecks(raw) {
+  if (raw == null) return { ok: true, value: null };
+  if (!isObj(raw)) return { ok: false, error: "Report checks must be an object." };
+  const passed = optNonNegInt(raw.passed ?? 0);
+  const failed = optNonNegInt(raw.failed ?? 0);
+  const changed = optNonNegInt(raw.changed ?? 0);
+  const skipped = optNonNegInt(raw.skipped ?? 0);
+  const total = optNonNegInt(raw.total);
+  if ([passed, failed, changed, skipped, total].some((v) => v === undefined)) {
+    return { ok: false, error: "Report checks counts must be non-negative safe integers." };
+  }
+  const counted = passed + failed + changed + skipped;
+  if (total !== null && total < counted) {
+    return { ok: false, error: "Report checks.total cannot be smaller than the sum of check outcomes." };
+  }
+  const checks = { passed, failed, changed, skipped, total: total ?? counted };
+  return { ok: true, value: checks };
+}
+
+function parseBehavior(raw) {
+  if (raw == null) return { ok: true, value: null };
+  if (!isObj(raw)) return { ok: false, error: "Report behavior must be an object." };
+  if (typeof raw.status !== "string" || !BEHAVIOR_STATUSES.has(raw.status)) {
+    return { ok: false, error: "Invalid behavior.status." };
+  }
+  let firstDifference = null;
+  if (raw.first_difference !== undefined && raw.first_difference !== null) {
+    if (!isObj(raw.first_difference)) {
+      return { ok: false, error: "Report behavior.first_difference must be an object." };
+    }
+    const caseName = cleanText(raw.first_difference.case, 120);
+    if (!caseName) return { ok: false, error: "behavior.first_difference.case is required." };
+    firstDifference = {
+      case: caseName,
+      expected: cleanText(raw.first_difference.expected, 160),
+      observed: cleanText(raw.first_difference.observed, 160),
+      impact: cleanText(raw.first_difference.impact, 180),
+    };
+  }
+  const behavior = {
+    status: raw.status,
+    summary: cleanText(raw.summary, 240),
+    first_difference: firstDifference,
+  };
+  return { ok: true, value: behavior };
+}
+
+function parseCompute(raw) {
+  if (raw == null) return { ok: true, value: null };
+  if (!isObj(raw)) return { ok: false, error: "Report compute must be an object." };
+  if (typeof raw.status !== "string" || !COMPUTE_STATUSES.has(raw.status)) {
+    return { ok: false, error: "Invalid compute.status." };
+  }
+  const baselineCu = optNonNegInt(raw.baseline_cu);
+  const candidateCu = optNonNegInt(raw.candidate_cu);
+  const maxDeltaCu = optSignedInt(raw.max_delta_cu);
+  const budgetCu = optNonNegInt(raw.budget_cu);
+  if ([baselineCu, candidateCu, maxDeltaCu, budgetCu].some((v) => v === undefined)) {
+    return { ok: false, error: "Report compute CU values must be safe integers." };
+  }
+  const compute = {
+    status: raw.status,
+    summary: cleanText(raw.summary, 240),
+    baseline_cu: baselineCu,
+    candidate_cu: candidateCu,
+    max_delta_cu: maxDeltaCu,
+    budget_cu: budgetCu,
+    worst_case: cleanText(raw.worst_case, 80),
+  };
+  if (exceedsBudget(compute)) compute.status = "over_budget";
+  return { ok: true, value: compute };
+}
+
+function parsePreviousFinding(raw) {
+  if (raw == null) return { ok: true, value: null };
+  if (!isObj(raw)) return { ok: false, error: "Report previous_finding must be an object." };
+  if (typeof raw.status !== "string" || !PREV_STATUSES.has(raw.status)) {
+    return { ok: false, error: 'previous_finding.status must be "resolved" or "still_failing".' };
+  }
+  let commit = null;
+  if (raw.commit !== undefined && raw.commit !== null && raw.commit !== "") {
+    if (typeof raw.commit !== "string" || !COMMIT_RE.test(raw.commit.trim())) {
+      return { ok: false, error: "previous_finding.commit must be 7-40 hex characters." };
+    }
+    commit = raw.commit.trim().toLowerCase();
+  }
+  const previousFinding = {
+    status: raw.status,
+    case: cleanText(raw.case, 120),
+    commit,
+  };
+  return { ok: true, value: previousFinding };
+}
+
 export function parseDraftReport(raw) {
   if (!isObj(raw)) return { ok: false, error: "Report must be a JSON object." };
   if (raw.schema !== DRAFT_REPORT_SCHEMA) {
@@ -79,82 +173,14 @@ export function parseDraftReport(raw) {
     }
   }
 
-  let checks = null;
-  if (raw.checks !== undefined && raw.checks !== null) {
-    if (!isObj(raw.checks)) return { ok: false, error: "Report checks must be an object." };
-    const passed = optNonNegInt(raw.checks.passed);
-    const failed = optNonNegInt(raw.checks.failed);
-    const changed = optNonNegInt(raw.checks.changed);
-    const skipped = optNonNegInt(raw.checks.skipped);
-    const total = optNonNegInt(raw.checks.total);
-    if ([passed, failed, changed, skipped, total].some((v) => v === undefined)) {
-      return { ok: false, error: "Report checks counts must be non-negative safe integers." };
-    }
-    const p = passed ?? 0;
-    const f = failed ?? 0;
-    const ch = changed ?? 0;
-    const sk = skipped ?? 0;
-    const t = total ?? p + f + ch + sk;
-    if (t < p + f + ch + sk) {
-      return { ok: false, error: "Report checks.total cannot be smaller than the sum of check outcomes." };
-    }
-    checks = { passed: p, failed: f, changed: ch, skipped: sk, total: t };
-  }
+  const checks = parseChecks(raw.checks);
+  if (!checks.ok) return checks;
 
-  let behavior = null;
-  if (raw.behavior !== undefined && raw.behavior !== null) {
-    if (!isObj(raw.behavior)) return { ok: false, error: "Report behavior must be an object." };
-    if (typeof raw.behavior.status !== "string" || !BEHAVIOR_STATUSES.has(raw.behavior.status)) {
-      return { ok: false, error: "Invalid behavior.status." };
-    }
-    let firstDifference = null;
-    if (raw.behavior.first_difference !== undefined && raw.behavior.first_difference !== null) {
-      if (!isObj(raw.behavior.first_difference)) {
-        return { ok: false, error: "Report behavior.first_difference must be an object." };
-      }
-      const caseName = cleanText(raw.behavior.first_difference.case, 120);
-      if (!caseName) return { ok: false, error: "behavior.first_difference.case is required." };
-      firstDifference = {
-        case: caseName,
-        expected: cleanText(raw.behavior.first_difference.expected, 160),
-        observed: cleanText(raw.behavior.first_difference.observed, 160),
-        impact: cleanText(raw.behavior.first_difference.impact, 180),
-      };
-    }
-    behavior = {
-      status: raw.behavior.status,
-      summary: cleanText(raw.behavior.summary, 240),
-      first_difference: firstDifference,
-    };
-  }
+  const behavior = parseBehavior(raw.behavior);
+  if (!behavior.ok) return behavior;
 
-  let compute = null;
-  if (raw.compute !== undefined && raw.compute !== null) {
-    if (!isObj(raw.compute)) return { ok: false, error: "Report compute must be an object." };
-    if (typeof raw.compute.status !== "string" || !COMPUTE_STATUSES.has(raw.compute.status)) {
-      return { ok: false, error: "Invalid compute.status." };
-    }
-    const baselineCu = optNonNegInt(raw.compute.baseline_cu);
-    const candidateCu = optNonNegInt(raw.compute.candidate_cu);
-    const maxDeltaCu = optSignedInt(raw.compute.max_delta_cu);
-    const budgetCu = optNonNegInt(raw.compute.budget_cu);
-    if ([baselineCu, candidateCu, maxDeltaCu, budgetCu].some((v) => v === undefined)) {
-      return { ok: false, error: "Report compute CU values must be safe integers." };
-    }
-    const computeStatus =
-      candidateCu !== null && budgetCu !== null && candidateCu > budgetCu
-        ? "over_budget"
-        : raw.compute.status;
-    compute = {
-      status: computeStatus,
-      summary: cleanText(raw.compute.summary, 240),
-      baseline_cu: baselineCu,
-      candidate_cu: candidateCu,
-      max_delta_cu: maxDeltaCu,
-      budget_cu: budgetCu,
-      worst_case: cleanText(raw.compute.worst_case, 80),
-    };
-  }
+  const compute = parseCompute(raw.compute);
+  if (!compute.ok) return compute;
 
   let reproduce = null;
   if (raw.reproduce !== undefined && raw.reproduce !== null) {
@@ -164,25 +190,8 @@ export function parseDraftReport(raw) {
     if (command || artifact) reproduce = { command, artifact };
   }
 
-  let previousFinding = null;
-  if (raw.previous_finding !== undefined && raw.previous_finding !== null) {
-    if (!isObj(raw.previous_finding)) return { ok: false, error: "Report previous_finding must be an object." };
-    if (typeof raw.previous_finding.status !== "string" || !PREV_STATUSES.has(raw.previous_finding.status)) {
-      return { ok: false, error: 'previous_finding.status must be "resolved" or "still_failing".' };
-    }
-    let commit = null;
-    if (raw.previous_finding.commit !== undefined && raw.previous_finding.commit !== null && raw.previous_finding.commit !== "") {
-      if (typeof raw.previous_finding.commit !== "string" || !COMMIT_RE.test(raw.previous_finding.commit.trim())) {
-        return { ok: false, error: "previous_finding.commit must be 7-40 hex characters." };
-      }
-      commit = raw.previous_finding.commit.trim().toLowerCase();
-    }
-    previousFinding = {
-      status: raw.previous_finding.status,
-      case: cleanText(raw.previous_finding.case, 120),
-      commit,
-    };
-  }
+  const previousFinding = parsePreviousFinding(raw.previous_finding);
+  if (!previousFinding.ok) return previousFinding;
 
   const findings = [];
   if (raw.findings !== undefined && raw.findings !== null) {
@@ -206,93 +215,90 @@ export function parseDraftReport(raw) {
     }
   }
 
-  // Fail-closed status reconciliation: contradictory failures block first,
-  // incomplete runs stay incomplete even when observations changed, and zero/skipped checks never pass.
-  const ranChecks = checks ? checks.passed + checks.failed + checks.changed : 0;
-  const hasUnrunChecks = Boolean(checks && (checks.skipped > 0 || ranChecks < checks.total));
-  const hasErrorFinding = findings.some((f) => f.severity === "error");
-  let effectiveStatus = raw.status;
-  if (
-    effectiveStatus === "failed" ||
-    checks?.failed > 0 ||
-    behavior?.status === "failed" ||
-    compute?.status === "over_budget" ||
-    previousFinding?.status === "still_failing" ||
-    hasErrorFinding
-  ) {
-    effectiveStatus = "failed";
-  } else if (
-    effectiveStatus === "incomplete" ||
-    behavior?.status === "incomplete" ||
-    (checks && ranChecks > 0 && hasUnrunChecks) ||
-    (effectiveStatus === "passed" && checks && checks.total > 0 && checks.skipped === 0 && ranChecks === 0) ||
-    (effectiveStatus === "passed" && behavior?.status === "unchecked" && !checks)
-  ) {
-    effectiveStatus = "incomplete";
-  } else if (checks?.changed > 0 || behavior?.status === "changed" || effectiveStatus === "changed") {
-    if (checks && ranChecks === 0) {
-      effectiveStatus = checks.skipped > 0 || checks.total === 0 ? "skipped" : "incomplete";
-    } else {
-      effectiveStatus = "changed";
-    }
-  } else if (effectiveStatus === "skipped" || (checks && (checks.total === 0 || (ranChecks === 0 && checks.skipped > 0)))) {
-    effectiveStatus = "skipped";
-  } else {
-    effectiveStatus = "passed";
-  }
-
-  return {
-    ok: true,
-    report: {
-      schema: DRAFT_REPORT_SCHEMA,
-      suite: cleanText(raw.suite, 80),
-      ...(runtime ? {runtime} : {}),
-      status: effectiveStatus,
-      reported_status: raw.status,
-      headline: cleanText(raw.headline, 140),
-      summary: cleanText(raw.summary, 320),
-      scope: cleanText(raw.scope, 180),
-      binary_sha256: binarySha256,
-      checks,
-      behavior,
-      compute,
-      reproduce,
-      previous_finding: previousFinding,
-      findings,
-      limitations,
-    },
+  const report = {
+    schema: DRAFT_REPORT_SCHEMA,
+    suite: cleanText(raw.suite, 80),
+    ...(runtime ? { runtime } : {}),
+    status: raw.status,
+    reported_status: raw.status,
+    headline: cleanText(raw.headline, 140),
+    summary: cleanText(raw.summary, 320),
+    scope: cleanText(raw.scope, 180),
+    binary_sha256: binarySha256,
+    checks: checks.value,
+    behavior: behavior.value,
+    compute: compute.value,
+    reproduce,
+    previous_finding: previousFinding.value,
+    findings,
+    limitations,
   };
+  report.status = reportStatus(report);
+  return { ok: true, report };
 }
 
-/** Fail-closed alignment check between a parsed draft report and the binary hash. */
+function exceedsBudget(compute) {
+  return compute?.status === "over_budget" ||
+    (typeof compute?.candidate_cu === "number" && typeof compute.budget_cu === "number" &&
+      compute.candidate_cu > compute.budget_cu);
+}
+
+function conflictingBehavior({ behavior, checks }) {
+  if (behavior?.status === "unchecked") return Boolean(behavior.first_difference);
+  return behavior?.status === "matched" && Boolean(behavior.first_difference || checks?.changed);
+}
+
+export function computeChange(compute) {
+  if (!compute) return null;
+  const { status, baseline_cu: baseline, candidate_cu: candidate, max_delta_cu: delta } = compute;
+  const paired = baseline != null && candidate != null;
+  if (status === "unmeasured" && (candidate != null || delta != null)) return "conflicting";
+  if (status === "improved" && paired && candidate >= baseline) return "conflicting";
+  // Equal aggregate values can still hide an individual case that changed.
+  if (!(paired && candidate !== baseline) && !delta) return null;
+  return status === "unchanged" ? "conflicting" : "changed";
+}
+
+export function hasConflictingEvidence(report) {
+  return Boolean(report) && (conflictingBehavior(report) || computeChange(report.compute) === "conflicting");
+}
+
+// Parsing and direct evaluation must apply the same precedence to the evidence.
+function reportStatus(report) {
+  const { status, checks, behavior, compute, findings, previous_finding } = report;
+  if (status === "failed" || checks?.failed > 0 || behavior?.status === "failed" ||
+      exceedsBudget(compute) || previous_finding?.status === "still_failing" ||
+      findings?.some(finding => finding.severity === "error")) return "failed";
+
+  if (status === "incomplete" || behavior?.status === "incomplete") return "incomplete";
+  if (behavior?.status === "unchecked" && (behavior.first_difference || (status === "passed" && !checks))) return "incomplete";
+
+  const changed = status === "changed" || behavior?.status === "changed" || checks?.changed > 0;
+  if (checks) {
+    const ran = (checks.passed ?? 0) + (checks.failed ?? 0) + (checks.changed ?? 0);
+    if (ran > 0 && (checks.skipped > 0 || ran < checks.total)) return "incomplete";
+    if (ran === 0 && (checks.skipped > 0 || checks.total === 0)) return "skipped";
+    if (ran === 0 && (changed || status === "passed")) return "incomplete";
+  }
+  if (changed) return "changed";
+  if (status === "skipped") return "skipped";
+  return hasConflictingEvidence(report) ? "incomplete" : status;
+}
+
+/** A stale binary makes a result inconclusive, but never softens a failure. */
 export function evaluateDraftReport(report, binarySha256 = null) {
   if (!report) return null;
-  const target = binarySha256 ? binarySha256.toLowerCase() : null;
   let binaryMatch = "unchecked";
-  if (report.binary_sha256 && target) {
-    binaryMatch = report.binary_sha256 === target ? "matched" : "mismatch";
+  if (report.binary_sha256 && binarySha256) {
+    binaryMatch = report.binary_sha256 === binarySha256.toLowerCase() ? "matched" : "mismatch";
   }
-  const overBudget =
-    report.compute?.status === "over_budget" ||
-    (typeof report.compute?.candidate_cu === "number" &&
-      typeof report.compute?.budget_cu === "number" &&
-      report.compute.candidate_cu > report.compute.budget_cu);
-  const hasBlockingSignal =
-    overBudget ||
-    report.previous_finding?.status === "still_failing" ||
-    Boolean(report.findings?.some((f) => f.severity === "error")) ||
-    (report.checks?.failed ?? 0) > 0 ||
-    report.behavior?.status === "failed";
-  let effectiveStatus = hasBlockingSignal ? "failed" : report.status;
-  if (binaryMatch === "mismatch" && effectiveStatus !== "failed") {
-    effectiveStatus = "incomplete";
-  }
-  const blocking = effectiveStatus === "failed" || overBudget;
+  const status = reportStatus(report);
   return {
-    effectiveStatus,
+    effectiveStatus: binaryMatch === "mismatch" && status !== "failed" ? "incomplete" : status,
     binaryMatch,
-    overBudget,
-    blocking,
+    overBudget: exceedsBudget(report.compute),
+    behaviorConflict: conflictingBehavior(report),
+    blocking: status === "failed",
   };
 }
 
@@ -321,11 +327,33 @@ export function isLiteSvmBlocking(testReceipt) {
   return blockingCount > 0 || s.status === "confirmed_issues" || binStatus === "not_loaded" || binStatus === "loaded_not_invoked";
 }
 
-/**
- * Single conservative verdict reconciler shared by Action outputs, exit codes, and PR comments.
- * Contradictory signals (for example verify-cmd failing despite a passing report) always resolve
- * to the more conservative outcome.
- */
+function liteSvmStatus(receipt, failedStage) {
+  const summary = receipt?.summary;
+  if (!summary) return failedStage === "litesvm" ? "failed" : null;
+  if (isLiteSvmBlocking(receipt)) return "failed";
+  if (summary.status === "observations" || summary.observation_count > 0 || summary.confirmed_count > 0) {
+    return "observations";
+  }
+  return "passed";
+}
+
+function combinedStatus(signals) {
+  if (signals.includes("failed")) return "failed";
+  if (signals.includes("incomplete")) return "incomplete";
+  if (signals.includes("changed")) return "changed";
+  if (signals.includes("skipped")) {
+    return signals.includes("passed") || signals.includes("observations") ? "incomplete" : "skipped";
+  }
+  if (signals.includes("observations")) return "observations";
+  return signals.includes("passed") ? "passed" : "untested";
+}
+
+export function verifyActionStatusFor(status) {
+  if (status === "passed") return "verified";
+  return status === "untested" ? "skipped" : status;
+}
+
+// Upload policy and the verification verdict are distinct, e.g. LiteSVM warn mode.
 export function reconcileVerification({
   draftReport = null,
   binarySha256 = null,
@@ -337,14 +365,13 @@ export function reconcileVerification({
   eventLayout = null,
   failedStage = null,
 } = {}) {
-  const drEval = draftReport ? evaluateDraftReport(draftReport, binarySha256) : null;
+  const drEval = evaluateDraftReport(draftReport, binarySha256);
   if (failedStage === "build" || failedStage === "binary" || failedStage === "prepare") {
     return { drEval, verifyStatus: "skipped", verifyActionStatus: "skipped", blocking: false, contradiction: null };
   }
 
   const signals = [];
   let contradiction = null;
-  let litesvmFailed = false;
 
   if (failedStage === "report") signals.push("incomplete");
 
@@ -369,50 +396,15 @@ export function reconcileVerification({
   }
   if (drEval) signals.push(drEval.effectiveStatus);
 
-  if (testReceipt?.summary) {
-    if (isLiteSvmBlocking(testReceipt)) {
-      litesvmFailed = true;
-      signals.push("failed");
-    } else if (
-      testReceipt.summary.status === "observations" ||
-      (testReceipt.summary.observation_count ?? 0) > 0 ||
-      (testReceipt.summary.confirmed_count ?? 0) > 0
-    ) {
-      signals.push("observations");
-    } else {
-      signals.push("passed");
-    }
-  } else if (failedStage === "litesvm") {
-    litesvmFailed = true;
-    signals.push("failed");
-  }
-
-  let verifyStatus = "untested";
-  if (signals.length > 0) {
-    const has = (s) => signals.includes(s);
-    if (has("failed")) verifyStatus = "failed";
-    else if (has("incomplete")) verifyStatus = "incomplete";
-    else if (has("changed")) verifyStatus = "changed";
-    else if (has("skipped") && (has("passed") || has("observations"))) verifyStatus = "incomplete";
-    else if (has("skipped")) verifyStatus = "skipped";
-    else if (has("observations")) verifyStatus = "observations";
-    else if (has("passed")) verifyStatus = "passed";
-  }
-
-  // Offline verify mode never returns status=verified unless verification actually passed cleanly.
-  const verifyActionStatus =
-    verifyStatus === "passed"
-      ? "verified"
-      : verifyStatus === "untested" || verifyStatus === "skipped"
-        ? "skipped"
-        : verifyStatus;
-
-  // Preserve litesvm-check: warn non-blocking behavior while keeping verifyStatus honest ("failed").
+  const liteStatus = liteSvmStatus(testReceipt, failedStage);
+  if (liteStatus) signals.push(liteStatus);
+  const verifyStatus = combinedStatus(signals);
+  const verifyActionStatus = verifyActionStatusFor(verifyStatus);
   const blocking =
     (verifyCmdRan && !verifyCmdOk) ||
     Boolean(eventLayout && eventLayout.status !== "matched") ||
     Boolean(drEval?.blocking) ||
-    (litesvmStrict && litesvmFailed);
+    (litesvmStrict && liteStatus === "failed");
   return { drEval, verifyStatus, verifyActionStatus, blocking, contradiction };
 }
 

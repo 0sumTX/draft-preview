@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import { createCipheriv, createDecipheriv, createHash, randomBytes, scryptSync } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
 import { describeEvents } from "./event-source.mjs";
-import { cleanCode, cleanText, escapeMd, isLiteSvmBlocking, reconcileVerification } from "./report.mjs";
+import { containsLiteSvmCase, liteBinaryMatchesCandidate, reviewHistory } from "./review-history.mjs";
+import { cleanCode, cleanText, computeChange, escapeMd, hasConflictingEvidence, isLiteSvmBlocking, reconcileVerification } from "./report.mjs";
 import { compareCoverage, MAX_OUTCOMES, parseCoverage } from "./coverage.mjs";
 import { diagnose, readBaseline, readDiagnosis } from "./compute.mjs";
 import { compareLocks, readContention, readLockBaseline } from "./contention.mjs";
@@ -416,6 +417,8 @@ function parseOpenFindingEntry(raw) {
     source: typeof raw.source === "string" && VALID_FINDING_SOURCES.has(raw.source) ? raw.source : "report",
     suite: cleanText(raw.suite, 80),
     kind: typeof raw.kind === "string" && VALID_FINDING_KINDS.has(raw.kind) ? raw.kind : null,
+    ...(raw.kind === "compute" && Number.isSafeInteger(raw.budget_cu) && raw.budget_cu >= 0
+      ? { budget_cu: raw.budget_cu } : {}),
     total: Number.isSafeInteger(raw.total) && raw.total >= 0 ? raw.total : null,
     commit:
       typeof raw.commit === "string" && /^[a-f0-9]{7,40}$/i.test(raw.commit)
@@ -480,87 +483,12 @@ export function isStaleRun(existing, { runId = null, runAttempt = null } = {}) {
   return null;
 }
 
-function canResolveReportClaim({ dr, drEval, verifyState, verifyCmdOk, binarySha256, requireBinaryMatch = false }) {
-  if (!dr || !drEval) return false;
-  if (verifyCmdOk === false) return false;
-  if (drEval.effectiveStatus !== "passed") return false;
-  if (["failed", "incomplete", "changed", "skipped", "untested"].includes(verifyState)) return false;
-  if ((binarySha256 || requireBinaryMatch) && drEval.binaryMatch !== "matched") return false;
-  if (dr.behavior && ["failed", "changed", "incomplete", "unchecked"].includes(dr.behavior.status)) return false;
-  return true;
-}
-
-function liteBinaryMatchesCandidate(lite, binarySha256) {
-  if (!binarySha256) return true;
-  if (lite?.binary_check?.status !== "loaded_and_invoked") return false;
-  const tested = typeof lite.binary_check.expected_sha256 === "string" ? lite.binary_check.expected_sha256.toLowerCase() : "";
-  return tested === binarySha256.toLowerCase();
-}
-
-/**
- * Requires positive execution evidence against the current candidate binary AND specific proof
- * of the original failing case before claiming a repair.
- */
-function canResolveOpenFinding(
-  prevOpen,
-  { kind, hasBlocking, verifyState, dr, drEval, lite, verifyCmdRan, verifyCmdOk, verifyCase, binarySha256, prevBinarySha256 },
-) {
-  if (!prevOpen?.case) return false;
-  if (kind === "failed" || hasBlocking) return false;
-  if (["failed", "incomplete", "changed", "skipped", "untested"].includes(verifyState)) return false;
-
-  if (prevOpen.source === "litesvm") {
-    if (!lite?.summary || isLiteSvmBlocking(lite)) return false;
-    if (prevBinarySha256 && !binarySha256) return false;
-    if (!liteBinaryMatchesCandidate(lite, binarySha256)) return false;
-    if (prevOpen.case === "binary_not_loaded" || prevOpen.case === "binary_not_invoked") {
-      return lite.binary_check?.status === "loaded_and_invoked";
-    }
-    if (prevOpen.case === "litesvm") {
-      const passed = lite.tests?.passed ?? 0;
-      const ignored = lite.tests?.ignored ?? 0;
-      const skippedTargets = lite.tests?.skipped_targets?.length ?? 0;
-      return passed > 0 && ignored === 0 && skippedTargets === 0;
-    }
-    return (
-      Array.isArray(lite.fixed) &&
-      lite.fixed.some((f) => f && (f.test === prevOpen.case || f.kind === prevOpen.case || f.id === prevOpen.case))
-    );
-  }
-
-  if (prevOpen.source === "verify_cmd") {
-    if (prevOpen.case !== verifyCase) return false;
-    if (!verifyCmdRan || verifyCmdOk === false) return false;
-    if (drEval && drEval.effectiveStatus !== "passed") return false;
-    if (binarySha256 && dr && drEval?.binaryMatch !== "matched") return false;
-    return true;
-  }
-
-  const requireBinaryMatch = Boolean(binarySha256 || prevBinarySha256 || dr?.binary_sha256);
-  if (!canResolveReportClaim({ dr, drEval, verifyState, verifyCmdOk, binarySha256, requireBinaryMatch })) return false;
-  if (prevOpen.suite && dr.suite !== prevOpen.suite) return false;
-  if (
-    !dr.checks ||
-    dr.checks.passed <= 0 ||
-    dr.checks.failed > 0 ||
-    dr.checks.changed > 0 ||
-    dr.checks.skipped > 0 ||
-    dr.checks.passed !== dr.checks.total
-  ) {
-    return false;
-  }
-  if (prevOpen.kind === "behavior" && dr.behavior?.status !== "matched") return false;
-  if (prevOpen.kind === "compute" && !(dr.compute && ["improved", "within_budget", "unchanged"].includes(dr.compute.status))) {
-    return false;
-  }
-  return dr.previous_finding?.status === "resolved" && dr.previous_finding.case === prevOpen.case;
-}
-
 function serializeOpenFinding(f) {
   if (!f?.case) return undefined;
   const out = { case: f.case, source: f.source ?? "report" };
   if (f.suite) out.suite = f.suite;
   if (f.kind) out.kind = f.kind;
+  if (f.kind === "compute" && f.budget_cu != null) out.budget_cu = f.budget_cu;
   if (f.total != null) out.total = f.total;
   if (f.commit) out.commit = f.commit;
   return out;
@@ -601,7 +529,7 @@ function footerLine(report, { runs = 1 } = {}) {
   return `<sub>${bits.join(" · ")}</sub>`;
 }
 
-function formatLiteSvmLine(r) {
+function formatLiteSvmLine(r, evidenceConflict) {
   const b = r.binary_check;
   const bits = [];
   if (b?.status === "loaded_and_invoked") bits.push(`Binary loaded & invoked (${b.invoked_tx_count} tx)`);
@@ -613,25 +541,25 @@ function formatLiteSvmLine(r) {
     if (r.tests.ignored) t.push(`${r.tests.ignored} ignored`);
     bits.push(t.join(", "));
   }
-  if (r.summary.fixed_count) bits.push(`${r.summary.fixed_count} resolved`);
+  if (r.summary.fixed_count && !evidenceConflict) bits.push(`${r.summary.fixed_count} resolved`);
   if (r.summary.confirmed_count) bits.push(`${r.summary.confirmed_count} confirmed issue${r.summary.confirmed_count === 1 ? "" : "s"}`);
   else if (r.summary.observation_count) bits.push(`${r.summary.observation_count} observation${r.summary.observation_count === 1 ? "" : "s"}`);
   else bits.push("no issues observed");
   return bits.join(" · ");
 }
 
-function formatReportChecksLine(dr, ev, compact) {
+function formatReportChecksLine(draftReport, evaluation, compact) {
   const statusWord = {
     passed: "Passed",
     changed: "Changed",
     failed: "Failed",
     incomplete: "Incomplete",
     skipped: "Skipped",
-  }[ev.effectiveStatus] ?? "Incomplete";
+  }[evaluation.effectiveStatus] ?? "Incomplete";
   const parts = [];
-  if (dr.suite) parts.push(`\`${cleanCode(dr.suite, 80)}\``);
-  if (dr.checks) {
-    const c = dr.checks;
+  if (draftReport.suite) parts.push(`\`${cleanCode(draftReport.suite, 80)}\``);
+  if (draftReport.checks) {
+    const c = draftReport.checks;
     const detail = [];
     if (c.failed === 0 && c.changed === 0 && c.skipped === 0 && c.total > 0) {
       detail.push(`${fmtInt(c.passed)}/${fmtInt(c.total)} passed`);
@@ -643,26 +571,16 @@ function formatReportChecksLine(dr, ev, compact) {
     }
     parts.push(detail.join(" · "));
   }
-  if (ev.binaryMatch === "mismatch") parts.push("binary hash mismatch with candidate");
-  if (compact && dr.checks && (ev.effectiveStatus === "passed" || (ev.effectiveStatus === "failed" && dr.checks.failed))) return parts.join(" · ");
+  if (evaluation.binaryMatch === "mismatch") parts.push("binary hash mismatch with candidate");
+  if (compact && draftReport.checks && (evaluation.effectiveStatus === "passed" || (evaluation.effectiveStatus === "failed" && draftReport.checks.failed))) return parts.join(" · ");
   return parts.length ? `${statusWord} (${parts.join(" · ")})` : statusWord;
 }
 
-// Equal aggregate values can still hide an individual case that changed.
-function computeChange(c) {
-  if (!c) return null;
-  const paired = c.baseline_cu != null && c.candidate_cu != null;
-  const pairChanged = paired && c.baseline_cu !== c.candidate_cu;
-  if (!pairChanged && !c.max_delta_cu) return null;
-  if (c.status === "unchanged" || c.status === "unmeasured" ||
-      (c.status === "improved" && paired && c.candidate_cu > c.baseline_cu)) return "conflicting";
-  return "changed";
-}
-
 function formatComputeLine(c) {
-  const label = computeChange(c) === "conflicting" ? "Conflicting CU data" : {
+  const conflict = computeChange(c) === "conflicting";
+  const label = conflict ? "Conflicting CU data" : {
     improved: "Improved",
-    within_budget: c.budget_cu == null ? "No budget reported" : "Within budget",
+    within_budget: c.budget_cu == null ? "No budget reported" : c.candidate_cu == null ? "No candidate measurement" : "Within budget",
     over_budget: "Over budget",
     unchanged: "Unchanged",
     unmeasured: "Unmeasured",
@@ -673,6 +591,8 @@ function formatComputeLine(c) {
       ? ` (${c.candidate_cu > c.baseline_cu ? "+" : ""}${(((c.candidate_cu - c.baseline_cu) / c.baseline_cu) * 100).toFixed(1)}%)`
       : "";
     parts.push(`${fmtInt(c.baseline_cu)} → ${fmtInt(c.candidate_cu)} CU${pct}`);
+  } else if (c.candidate_cu != null) {
+    parts.push(`${fmtInt(c.candidate_cu)} CU`);
   }
   if (c.max_delta_cu != null) {
     const sign = c.max_delta_cu > 0 ? "+" : "";
@@ -680,8 +600,7 @@ function formatComputeLine(c) {
     parts.push(`max Δ ${sign}${fmtInt(c.max_delta_cu)} CU${worst}`);
   }
   if (c.budget_cu != null) parts.push(`budget ≤ ${fmtInt(c.budget_cu)} CU`);
-  if (parts.length === 1 && c.summary) parts.push(escapeMd(c.summary));
-  else if (c.summary && c.baseline_cu == null) parts.push(escapeMd(c.summary));
+  if (!conflict && c.summary && (parts.length === 1 || c.baseline_cu == null)) parts.push(escapeMd(c.summary));
   return parts.join(" · ");
 }
 
@@ -717,8 +636,16 @@ function binaryStageHeading(reason = "") {
   return "Candidate binary check failed";
 }
 
+function formatDifference({ case: name, expected, observed }, fallback = "") {
+  const details = [
+    expected ? `expected ${escapeMd(expected)}` : null,
+    observed ? `observed ${escapeMd(observed)}` : null,
+  ].filter(Boolean);
+  return `Case \`${cleanCode(name, 80)}\`${details.length ? ": " + details.join(", ") : fallback}.`;
+}
+
 /** Collects prioritized, execution-backed findings (P0 Blocking, P1 Review, P2 Note). */
-function collectFindings(report, { kind, dr, drEval, lite, onchain, contradiction, unresolvedPrevList = [] }) {
+function collectFindings(report, { kind, draftReport, evaluation, receipt, onchain, contradiction, unresolvedFindings = [] }) {
   const items = [];
   const add = (priority, title, detail = "") => {
     items.push({ priority, title, detail });
@@ -749,52 +676,57 @@ function collectFindings(report, { kind, dr, drEval, lite, onchain, contradictio
       `${escapeMd(contradiction)}. Reconciled conservatively as failed; inspect workflow logs.`,
     );
   }
-  if (dr?.behavior?.status === "failed" && dr.behavior.first_difference) {
-    const d = dr.behavior.first_difference;
-    const ev = [d.expected ? `expected ${escapeMd(d.expected)}` : null, d.observed ? `observed ${escapeMd(d.observed)}` : null].filter(Boolean).join(", ");
-    add("P0", escapeMd(d.impact || `Behavior failed on ${d.case}`), `Case \`${cleanCode(d.case, 80)}\`${ev ? `: ${ev}` : ""}.`);
+  if (draftReport?.behavior?.status === "failed" && draftReport.behavior.first_difference) {
+    const d = draftReport.behavior.first_difference;
+    add("P0", escapeMd(d.impact || `Behavior failed on ${d.case}`), formatDifference(d));
   }
-  if (dr?.previous_finding?.status === "still_failing") {
-    const c = dr.previous_finding.case ? `\`${cleanCode(dr.previous_finding.case, 80)}\`` : "previous finding";
-    const fromPart = dr.previous_finding.commit ? ` (from \`${dr.previous_finding.commit.slice(0, 7)}\`)` : "";
+  if (draftReport?.previous_finding?.status === "still_failing") {
+    const c = draftReport.previous_finding.case ? `\`${cleanCode(draftReport.previous_finding.case, 80)}\`` : "previous finding";
+    const fromPart = draftReport.previous_finding.commit ? ` (from \`${draftReport.previous_finding.commit.slice(0, 7)}\`)` : "";
     add("P0", `Prior finding still failing: ${c}`, `Report explicitly marked ${c}${fromPart} as \`still_failing\`.`);
   }
-  if (dr?.compute?.status === "over_budget") {
-    add("P0", "Compute budget exceeded", formatComputeLine(dr.compute));
+  if (draftReport?.compute?.status === "over_budget") {
+    add("P0", "Compute budget exceeded", formatComputeLine(draftReport.compute));
   }
-  const liteBlocking = isLiteSvmBlocking(lite);
-  if (liteBlocking && lite?.binary_check?.status === "not_loaded") {
+  const liteBlocking = isLiteSvmBlocking(receipt);
+  if (liteBlocking && receipt?.binary_check?.status === "not_loaded") {
     add("P0", "Deploy binary was never loaded in LiteSVM tests", "Tests did not execute the compiled `.so` targeted for deployment.");
-  } else if (liteBlocking && lite?.binary_check?.status === "loaded_not_invoked") {
+  } else if (liteBlocking && receipt?.binary_check?.status === "loaded_not_invoked") {
     add("P0", "Deploy binary was loaded but never invoked (0 tx)", "Add a test transaction that exercises the deployed program.");
   }
-  if (Array.isArray(lite?.findings)) {
-    const confirmedLite = [...lite.findings.filter((x) => x.confidence === "confirmed")].sort(
+  if (Array.isArray(receipt?.findings)) {
+    const confirmedLite = [...receipt.findings.filter((x) => x.confidence === "confirmed")].sort(
       (a, b) => (a.regression === "existing" ? 1 : 0) - (b.regression === "existing" ? 1 : 0),
     );
     for (const f of confirmedLite.slice(0, 3)) {
       const loc = f.file ? ` (\`${cleanCode(f.file, 80)}${f.line ? `:${f.line}` : ""}\`)` : "";
-      const priority = lite.has_baseline && f.regression === "existing" ? "P2" : "P0";
+      const priority = receipt.has_baseline && f.regression === "existing" ? "P2" : "P0";
       add(priority, escapeMd(f.kind.replaceAll("_", " ")), `${escapeMd(f.message)}${loc}`);
     }
   }
-  if (drEval?.binaryMatch !== "mismatch" && !contradiction) {
-    if (dr?.behavior?.status === "changed" && dr.behavior.first_difference) {
-      const d = dr.behavior.first_difference;
-      const ev = [d.expected ? `expected ${escapeMd(d.expected)}` : null, d.observed ? `observed ${escapeMd(d.observed)}` : null].filter(Boolean).join(", ");
-      add("P1", escapeMd(d.impact || `Behavior changed on ${d.case}`), `Case \`${cleanCode(d.case, 80)}\`${ev ? `: ${ev}` : ""}. Confirm whether this change is intentional.`);
-    } else if (dr?.behavior?.status === "changed" || (dr?.checks?.changed ?? 0) > 0) {
-      const n = dr.checks?.changed;
-      const behaviorChanged = dr.behavior?.status === "changed";
+  if (evaluation?.binaryMatch !== "mismatch" && !contradiction) {
+    if (evaluation?.behaviorConflict && draftReport.behavior.first_difference) {
+      const { status, first_difference: difference } = draftReport.behavior;
+      const title = status === "unchecked"
+        ? "Report lists a difference for unchecked behavior"
+        : "Report claims a match but lists a difference";
+      const impact = status === "unchecked" && difference.impact ? ` Reported impact · ${escapeMd(difference.impact)}` : "";
+      add("P1", title, formatDifference(difference) + impact);
+    } else if (draftReport?.behavior?.status === "changed" && draftReport.behavior.first_difference) {
+      const d = draftReport.behavior.first_difference;
+      add("P1", escapeMd(d.impact || `Behavior changed on ${d.case}`), `${formatDifference(d)} Confirm whether this change is intentional.`);
+    } else if (draftReport?.behavior?.status === "changed" || (draftReport?.checks?.changed ?? 0) > 0) {
+      const n = draftReport.checks?.changed;
+      const behaviorChanged = draftReport.behavior?.status === "changed";
       const count = n ? `${fmtInt(n)} case${n === 1 ? "" : "s"} changed. ` : "";
-      const detail = behaviorChanged && dr.behavior.summary
-        ? escapeMd(dr.behavior.summary)
+      const detail = behaviorChanged && draftReport.behavior.summary
+        ? escapeMd(draftReport.behavior.summary)
         : count + "Confirm whether this change is intentional.";
       add("P1", behaviorChanged ? "Behavior changed" : "Checks changed", detail);
     }
   }
-  if (drEval?.binaryMatch === "mismatch") {
-    const repHash = dr?.binary_sha256 ? `\`${dr.binary_sha256.slice(0, 12)}\`` : "unknown";
+  if (evaluation?.binaryMatch === "mismatch") {
+    const repHash = draftReport?.binary_sha256 ? `\`${draftReport.binary_sha256.slice(0, 12)}\`` : "unknown";
     const candHash = report.binarySha256 ? `\`${report.binarySha256.slice(0, 12)}\`` : "unknown";
     add(
       "P1",
@@ -808,20 +740,25 @@ function collectFindings(report, { kind, dr, drEval, lite, onchain, contradictio
   if (kind === "failed" && report.failedStage === "deploy") {
     add("P0", "Devnet deployment failed", report.failureReason ? escapeMd(cleanText(report.failureReason, 200)) : "Inspect lease status and workflow logs.");
   }
-  for (const unresolvedPrev of unresolvedPrevList.slice(0, 3)) {
-    const fromPart = unresolvedPrev.commit ? ` from \`${unresolvedPrev.commit.slice(0, 7)}\`` : "";
-    const rerunHint = unresolvedPrev.suite
-      ? `Rerun \`${cleanCode(unresolvedPrev.suite, 80)}\` against the current candidate binary to verify repair.`
+  for (const unresolvedFinding of unresolvedFindings.slice(0, 3)) {
+    const fromPart = unresolvedFinding.commit ? ` from \`${unresolvedFinding.commit.slice(0, 7)}\`` : "";
+    let rerunHint = unresolvedFinding.suite
+      ? `Rerun \`${cleanCode(unresolvedFinding.suite, 80)}\` against the current candidate binary to verify repair.`
       : "Rerun the original verification check against the current candidate binary to verify repair.";
+    if (unresolvedFinding.kind === "compute") {
+      rerunHint = unresolvedFinding.budget_cu == null
+        ? "The original budget is unavailable. A later limit cannot prove this repair."
+        : `Report the current limit and measured CU. The candidate must meet both the original budget of ${fmtInt(unresolvedFinding.budget_cu)} CU and the current limit.`;
+    }
     add(
       "P1",
-      `Unresolved finding${fromPart}: \`${cleanCode(unresolvedPrev.case, 80)}\``,
+      `Unresolved finding${fromPart}: \`${cleanCode(unresolvedFinding.case, 80)}\``,
       `Not proven fixed on this revision. ${rerunHint}`,
     );
   }
-  if (dr?.findings?.length && !contradiction && drEval?.binaryMatch !== "mismatch") {
+  if (draftReport?.findings?.length && !contradiction && evaluation?.binaryMatch !== "mismatch") {
     const sevOrder = { error: 0, warn: 1, info: 2 };
-    const prioritized = [...dr.findings].sort((a, b) => (sevOrder[a.severity] ?? 2) - (sevOrder[b.severity] ?? 2));
+    const prioritized = [...draftReport.findings].sort((a, b) => (sevOrder[a.severity] ?? 2) - (sevOrder[b.severity] ?? 2));
     for (const f of prioritized.slice(0, 4)) {
       const p = f.severity === "error" ? "P0" : f.severity === "warn" ? "P1" : "P2";
       add(p, escapeMd(f.title), f.detail ? escapeMd(f.detail) : "");
@@ -836,8 +773,8 @@ function collectFindings(report, { kind, dr, drEval, lite, onchain, contradictio
   if (report.idlFailed) {
     add("P1", "IDL upload failed", "The deployed binary is live, but browser simulation is unavailable until the IDL upload succeeds.");
   }
-  if (Array.isArray(lite?.findings)) {
-    for (const f of lite.findings.filter((x) => x.confidence !== "confirmed").slice(0, 2)) {
+  if (Array.isArray(receipt?.findings)) {
+    for (const f of receipt.findings.filter((x) => x.confidence !== "confirmed").slice(0, 2)) {
       add("P2", escapeMd(f.kind.replaceAll("_", " ")), escapeMd(f.message));
     }
   }
@@ -850,7 +787,7 @@ function collectFindings(report, { kind, dr, drEval, lite, onchain, contradictio
   return items.slice(0, 5);
 }
 
-function buildAgentGuidance(report, { kind, dr, drEval, verifyState, computeReview, resolvedCase, unresolvedPrev, coverageLoss, diagnosis, contention }) {
+function buildAgentGuidance(report, { kind, draftReport, evaluation, currentStatus, computeReview, resolvedCase, unresolvedFinding, coverageLoss, diagnosis, contention }) {
   let task;
   if (kind === "closed") {
     task = "Check whether rent was recovered. Do not reopen the lease.";
@@ -861,9 +798,9 @@ function buildAgentGuidance(report, { kind, dr, drEval, verifyState, computeRevi
       task = "Check the devnet lease, interface and binary digest. Do not redeploy.";
     } else if (report.failedStage === "events") {
       task = "Check which IDL the consumer loads. Compare its event fields with the candidate and propose a rollout order.";
-    } else if (dr?.compute?.status === "over_budget") {
+    } else if (draftReport?.compute?.status === "over_budget") {
       task = "Reproduce the compute overrun. Propose a fix within the current budget.";
-    } else if (dr?.behavior?.first_difference) {
+    } else if (draftReport?.behavior?.first_difference) {
       task = "Reproduce the first difference. Explain the impact and propose a fix.";
     } else {
       task = "Reproduce the failure. Explain what failed and propose a fix.";
@@ -872,13 +809,13 @@ function buildAgentGuidance(report, { kind, dr, drEval, verifyState, computeRevi
     task = "Check which tests the focus setting skips. Explain how to run the full suite and verify coverage.";
   } else if (coverageLoss) {
     task = "Find the missing check. Show equivalent coverage or propose restoring the original test and assertions.";
-  } else if (unresolvedPrev || resolvedCase || (report.testReceipt?.summary?.fixed_count > 0 && verifyState === "passed")) {
+  } else if (unresolvedFinding || resolvedCase || (report.testReceipt?.summary?.fixed_count > 0 && currentStatus === "passed")) {
     task = "Rerun the original failing case. Verify whether this revision fixes it.";
   } else if (computeReview) {
     task = "Compare compute use on the same inputs. Check each transaction against its limit.";
-  } else if (drEval?.effectiveStatus === "changed") {
+  } else if (evaluation?.effectiveStatus === "changed") {
     task = "Compare the two outcomes. Explain what changed for the user.";
-  } else if (["incomplete", "skipped", "untested"].includes(verifyState)) {
+  } else if (["incomplete", "skipped", "untested"].includes(currentStatus)) {
     task = "Identify what was not tested. Suggest one check to close the gap.";
   } else if (contention?.new_conflicts) {
     task = "Reproduce the new account conflicts with the same payers. Check whether the shared account needs write access.";
@@ -908,385 +845,247 @@ function buildAgentGuidance(report, { kind, dr, drEval, verifyState, computeRevi
   ].join("\n");
 }
 
-export function formatComment(report) {
-  const prev = report.previousEvidence ?? null;
-  const runs = Number.isInteger(prev?.runs) && prev.runs >= 1 ? prev.runs + 1 : 1;
-  const runLink = runActionLink(report);
+function closedComment(report, runs, runLink) {
+  const recovered = report.recoveredSol !== null && report.recoveredSol !== undefined && report.recoveredSol !== "";
+  const title = recovered ? "## Draft · Preview closed · rent recovered" : "## Draft · Close queued · rent recovery pending";
+  const lead = recovered
+    ? `Draft reclaimed **${escapeMd(report.recoveredSol)} devnet SOL**. The devnet lease is closed.`
+    : "Close queued for background rent recovery. Reclaimed SOL will return to the pool once finalized on devnet.";
+  const explorer = report.explorer ?? `https://explorer.solana.com/address/${report.programId}?cluster=devnet`;
+  const actions = [runLink].filter(Boolean);
+  return [
+    COMMENT_MARKER,
+    evidenceLocator({
+      kind: "closed",
+      scope: report.commentScope,
+      status: recovered ? "closed" : "closing",
+      runs,
+      lease_id: report.leaseId,
+      program_id: report.programId,
+      run_id: report.runId,
+      attempt: report.runAttempt,
+    }),
+    title,
+    "",
+    lead,
+    ...(actions.length ? ["", actions.join(" · ")] : []),
+    "",
+    "| Check | Status |",
+    "| --- | --- |",
+    `| **Deployment** | ${recovered ? `Closed · reclaimed **${escapeMd(report.recoveredSol)} devnet SOL**` : "Close queued for background rent recovery"} |`,
+    `| **Program ID** | [\`${report.programId}\`](${explorer}) |`,
+    `| **Lease** | \`${report.leaseId}\` |`,
+    "",
+    buildAgentGuidance(report, { kind: "closed" }),
+    "",
+    footerLine(report, { runs }),
+  ].join("\n");
+}
 
-  if (report.kind === "closed") {
-    const recovered = report.recoveredSol !== null && report.recoveredSol !== undefined && report.recoveredSol !== "";
-    const title = recovered ? "## Draft · Preview closed · rent recovered" : "## Draft · Close queued · rent recovery pending";
-    const lead = recovered
-      ? `Draft reclaimed **${escapeMd(report.recoveredSol)} devnet SOL**. The devnet lease is closed.`
-      : "Close queued for background rent recovery. Reclaimed SOL will return to the pool once finalized on devnet.";
-    const explorer = report.explorer ?? `https://explorer.solana.com/address/${report.programId}?cluster=devnet`;
-    const actions = [runLink].filter(Boolean);
-    return [
-      COMMENT_MARKER,
-      evidenceLocator({
-        kind: "closed",
-        scope: report.commentScope,
-        status: recovered ? "closed" : "closing",
-        runs,
-        lease_id: report.leaseId,
-        program_id: report.programId,
-        run_id: report.runId,
-        attempt: report.runAttempt,
-      }),
-      title,
-      "",
-      lead,
-      ...(actions.length ? ["", actions.join(" · ")] : []),
-      "",
-      "| Check | Status |",
-      "| --- | --- |",
-      `| **Deployment** | ${recovered ? `Closed · reclaimed **${escapeMd(report.recoveredSol)} devnet SOL**` : "Close queued for background rent recovery"} |`,
-      `| **Program ID** | [\`${report.programId}\`](${explorer}) |`,
-      `| **Lease** | \`${report.leaseId}\` |`,
-      "",
-      buildAgentGuidance(report, { kind: "closed" }),
-      "",
-      footerLine(report, { runs }),
-    ].join("\n");
-  }
-
+function assessReview(report, prev) {
   const kind = report.kind === "failed" ? "failed" : report.kind === "verify" ? "verify" : "deployed";
-  const dr = report.draftReport ?? null;
-  const lite = report.testReceipt?.summary ? report.testReceipt : null;
+  const receipt = report.testReceipt?.summary ? report.testReceipt : null;
   const hasVerifyCmd = Boolean(report.verifyCmdRan);
   const trace = report.surfpool;
-  const verifyCase = trace ? "surfpool_test" : "verify_cmd";
   const commandLabel = trace ? "Test command" : "Project `verify-cmd`";
   const onchain = report.onchainVerification ?? null;
 
-  // Single conservative verification reconciliation shared with Action outputs and exit codes.
-  const reconciled = reconcileVerification({
-    surfpool: trace,
-    eventLayout: report.eventLayout,
-    draftReport: dr,
-    binarySha256: report.binarySha256 ?? null,
-    testReceipt: lite,
-    litesvmStrict: Boolean(report.litesvmStrict),
-    verifyCmdRan: hasVerifyCmd,
+  const { drEval: evaluation, verifyStatus, contradiction } = reconcileVerification({
+    ...report,
     verifyCmdOk: report.verifyCmdOk !== false,
-    failedStage: kind === "failed" ? report.failedStage ?? null : null,
+    failedStage: kind === "failed" ? report.failedStage : null,
   });
-  const drEval = reconciled.drEval;
-  const cleanRun = ["passed", "observations"].includes(reconciled.verifyStatus);
+  // Direct callers can supply an unnormalized report with a misleading budget label.
+  const draftReport = evaluation?.overBudget && report.draftReport.compute.status !== "over_budget"
+    ? { ...report.draftReport, compute: { ...report.draftReport.compute, status: "over_budget" } }
+    : report.draftReport ?? null;
+  const cleanRun = ["passed", "observations"].includes(verifyStatus);
   const rejectedOnly = trace?.calls > 0 && trace.failed === trace.calls;
-  const noSuccess = trace && (!trace.calls || rejectedOnly) && trace.commandOk && !lite && (!dr || drEval.effectiveStatus === "passed");
+  const noSuccess = trace && (!trace.calls || rejectedOnly) && trace.commandOk && !receipt && (!draftReport || evaluation.effectiveStatus === "passed");
   const {baseline, missing, carried, labelsMissing} = compareCoverage(prev?.coverage, trace, kind !== "failed" && (cleanRun || noSuccess));
   const coverageLoss = Boolean(missing.length || report.removedTests?.length);
   const comparisonIncomplete = trace && (trace.partial || baseline?.overflow || labelsMissing || report.historyUnavailable);
-  const verifyState = cleanRun && (coverageLoss || comparisonIncomplete) ? "incomplete" : reconciled.verifyStatus;
-  const contradiction = reconciled.contradiction;
+  const currentStatus = cleanRun && (coverageLoss || comparisonIncomplete) ? "incomplete" : verifyStatus;
 
-  const prevOpenList = [];
-  for (const entry of [prev?.open_finding, ...(prev?.other_open_findings ?? [])]) {
-    if (entry?.case && !prevOpenList.some((x) => x.case === entry.case)) prevOpenList.push(entry);
-  }
-  const prevOpen = prevOpenList[0] ?? null;
   const commit12 = report.commitSha && /^[a-f0-9]{7,40}$/i.test(report.commitSha)
     ? report.commitSha.slice(0, 12).toLowerCase()
     : null;
-  const priorCu = report.commentScope && prev?.commentScope === report.commentScope ? prev.cuBaseline : undefined;
+  const sameScope = report.commentScope && prev?.commentScope === report.commentScope;
+  const priorCu = sameScope ? prev.cuBaseline : undefined;
   const {baseline:cuBaseline, diagnosis} = diagnose(kind !== "failed" && cleanRun ? trace : null,
-    report.historyUnavailable ? undefined : priorCu, verifyState === "passed", commit12);
-  const matchedPrevFor = (c) => prevOpenList.find((x) => x.case === c) ?? null;
-
-  // Determine whether this run produced a new verification-level open finding.
-  let newOpenFinding = null;
-  if (dr?.behavior?.status === "failed" && dr.behavior.first_difference?.case) {
-    const c = dr.behavior.first_difference.case;
-    const prevHit = matchedPrevFor(c);
-    newOpenFinding = {
-      case: c,
-      source: "report",
-      suite: dr.suite ?? null,
-      kind: "behavior",
-      total: dr.checks?.total ?? null,
-      commit: prevHit?.commit ?? commit12,
-    };
-  } else if (dr?.previous_finding?.status === "still_failing" && dr.previous_finding.case) {
-    const c = dr.previous_finding.case;
-    const prevHit = matchedPrevFor(c);
-    newOpenFinding = {
-      case: c,
-      source: prevHit?.source ?? "report",
-      suite: prevHit?.suite ?? dr.suite ?? null,
-      kind: prevHit?.kind ?? "behavior",
-      total: prevHit?.total ?? dr.checks?.total ?? null,
-      commit: prevHit?.commit ?? dr.previous_finding.commit ?? commit12,
-    };
-  } else if (dr?.compute?.status === "over_budget") {
-    const c = dr.compute.worst_case || "compute_budget";
-    const prevHit = matchedPrevFor(c);
-    newOpenFinding = {
-      case: c,
-      source: "report",
-      suite: dr.suite ?? null,
-      kind: "compute",
-      total: dr.checks?.total ?? null,
-      commit: prevHit?.commit ?? commit12,
-    };
-  } else if (drEval?.effectiveStatus === "failed") {
-    const c = dr.findings?.find((f) => f.severity === "error")?.title ?? dr.suite ?? "verification";
-    const prevHit = matchedPrevFor(c);
-    newOpenFinding = {
-      case: c,
-      source: "report",
-      suite: dr.suite ?? null,
-      kind: "checks",
-      total: dr.checks?.total ?? null,
-      commit: prevHit?.commit ?? commit12,
-    };
-  } else if (isLiteSvmBlocking(lite) || (kind === "failed" && report.failedStage === "litesvm")) {
-    const hit =
-      (lite?.has_baseline ? lite.findings?.find((f) => f.confidence === "confirmed" && f.regression === "introduced") : null) ??
-      lite?.findings?.find((f) => f.confidence === "confirmed");
-    const c = hit?.test || hit?.kind || "litesvm";
-    const prevHit = matchedPrevFor(c);
-    newOpenFinding = {
-      case: c,
-      source: "litesvm",
-      suite: null,
-      kind: null,
-      total: lite?.tests ? (lite.tests.passed ?? 0) + (lite.tests.failed ?? 0) : null,
-      commit: prevHit?.commit ?? commit12,
-    };
-  } else if (hasVerifyCmd && report.verifyCmdOk === false && !prevOpen) {
-    newOpenFinding = { case: verifyCase, source: "verify_cmd", suite: null, kind: null, total: null, commit: commit12 };
-  }
-
-  // Positive-evidence resolution gate: preserve original unresolved findings in FIFO order
-  // across separate failures, skips, generic commands, unrelated fixes, and mismatched binaries.
-  let resolvedCase = null;
-  let resolvedFromCommit = null;
-  let unresolvedPrevList = [];
-  let persistsCase = null;
-  let persistsCommit = null;
-  let nextOpenList = [];
-
-  if (newOpenFinding) {
-    const existingHit = matchedPrevFor(newOpenFinding.case);
-    if (existingHit) {
-      persistsCase = existingHit.case;
-      persistsCommit = existingHit.commit;
-      nextOpenList = [...prevOpenList];
-      unresolvedPrevList = prevOpenList.filter((x) => x.case !== existingHit.case);
-    } else if (prevOpenList.length) {
-      // Preserve the original unresolved finding first; append the new failure after it.
-      nextOpenList = [...prevOpenList, newOpenFinding].slice(0, 5);
-      unresolvedPrevList = [...prevOpenList];
-    } else {
-      nextOpenList = [newOpenFinding];
-    }
-  } else if (prevOpenList.length) {
-    const preBlocking = kind === "failed" || verifyState === "failed";
-    if (preBlocking) {
-      unresolvedPrevList = [...prevOpenList];
-      nextOpenList = [...prevOpenList];
-    } else {
-      const resolvedHere = [];
-      for (const item of prevOpenList) {
-        if (
-          canResolveOpenFinding(item, {
-            kind,
-            hasBlocking: false,
-            verifyState,
-            dr,
-            drEval,
-            lite,
-            verifyCase,
-            verifyCmdRan: hasVerifyCmd,
-            verifyCmdOk: report.verifyCmdOk !== false,
-            binarySha256: report.binarySha256 ?? null,
-            prevBinarySha256: prev?.binary_sha256 ?? null,
-          })
-        ) {
-          resolvedHere.push(item);
-        } else {
-          nextOpenList.push(item);
-          unresolvedPrevList.push(item);
-        }
-      }
-      if (resolvedHere.length && nextOpenList.length === 0) {
-        resolvedCase = resolvedHere[0].case;
-        resolvedFromCommit = resolvedHere[0].commit ?? dr?.previous_finding?.commit ?? null;
-      }
-    }
-  } else if (
-    kind !== "failed" &&
-    dr?.previous_finding?.status === "resolved" &&
-    dr.previous_finding.case &&
-    canResolveReportClaim({
-      dr,
-      drEval,
-      verifyState,
-      verifyCmdOk: report.verifyCmdOk !== false,
-      binarySha256: report.binarySha256 ?? null,
-      requireBinaryMatch: Boolean(report.binarySha256 || dr.binary_sha256),
-    }) &&
-    (!dr.checks || (dr.checks.passed > 0 && dr.checks.skipped === 0 && dr.checks.failed === 0 && dr.checks.changed === 0 && dr.checks.passed === dr.checks.total))
-  ) {
-    resolvedCase = dr.previous_finding.case;
-    resolvedFromCommit = dr.previous_finding.commit ?? null;
-  }
-
-  const unresolvedPrev = unresolvedPrevList[0] ?? null;
-  const effectiveVerify =
-    unresolvedPrev && (verifyState === "passed" || verifyState === "observations") ? "incomplete" : verifyState;
-  const priorLocks = report.commentScope && prev?.commentScope === report.commentScope ? prev.lockBaseline : undefined;
+    report.historyUnavailable ? undefined : priorCu, currentStatus === "passed", commit12);
+  const { open, unresolved, persistent, resolved, resolvedFromCommit } = reviewHistory(report, evaluation, currentStatus, commit12);
+  const resolvedCase = resolved?.case;
+  const unresolvedFinding = unresolved[0];
+  const finalStatus =
+    unresolvedFinding && (currentStatus === "passed" || currentStatus === "observations") ? "incomplete" : currentStatus;
+  const priorLocks = sameScope ? prev.lockBaseline : undefined;
   const lockTrace = kind !== "failed" && cleanRun && report.commentScope && trace?.scope === report.commentScope &&
     !report.historyUnavailable ? trace : undefined;
-  const {baseline:lockBaseline, contention} = compareLocks(lockTrace, priorLocks, effectiveVerify === "passed", commit12);
-  const nextOpenFinding = nextOpenList[0] ?? null;
-  const nextOtherOpen = nextOpenList.slice(1).map(serializeOpenFinding).filter(Boolean);
-  const findings = collectFindings(report, { kind, dr, drEval, lite, onchain, contradiction, unresolvedPrevList });
+  const {baseline:lockBaseline, contention} = compareLocks(lockTrace, priorLocks, finalStatus === "passed", commit12);
 
   // Only trust caller-supplied report headlines/summaries when verification cleanly agrees.
   const canTrustReportText =
-    Boolean(dr) &&
+    Boolean(draftReport) &&
     !contradiction &&
-    !unresolvedPrev &&
-    drEval?.binaryMatch !== "mismatch" &&
-    drEval?.effectiveStatus === verifyState &&
-    dr.reported_status === drEval?.effectiveStatus;
+    !hasConflictingEvidence(draftReport) &&
+    !unresolvedFinding &&
+    evaluation?.binaryMatch !== "mismatch" &&
+    evaluation?.effectiveStatus === currentStatus &&
+    draftReport.reported_status === evaluation?.effectiveStatus;
 
-  const conflictingMatch = dr?.behavior?.status === "matched" && Boolean(dr.behavior.first_difference || dr.checks?.changed);
-  const computeReview = verifyState === "changed" && canTrustReportText && drEval.binaryMatch === "matched" &&
-    !coverageLoss && !comparisonIncomplete && dr.checks?.passed > 0 && dr.behavior?.status === "matched" &&
-    !conflictingMatch && computeChange(dr.compute) === "changed";
+  const computeReview = currentStatus === "changed" && canTrustReportText && evaluation.binaryMatch === "matched" &&
+    !coverageLoss && !comparisonIncomplete && draftReport.checks?.passed > 0 && draftReport.behavior?.status === "matched" &&
+    computeChange(draftReport.compute) === "changed";
 
   // A custom review cannot override an earlier failure or an unverified binary.
-  const runtime = canTrustReportText && drEval.binaryMatch === "matched" && !lite && !trace &&
+  const runtime = canTrustReportText && evaluation.binaryMatch === "matched" && !receipt && !trace &&
     !report.eventLayout && !coverageLoss && !resolvedCase &&
-    (kind !== "failed" || report.failedStage === "verify") && dr.runtime;
-  const previewOnly = kind === "deployed" && !dr && !trace && !report.eventLayout &&
-    !lite && effectiveVerify === "untested" && !coverageLoss && !unresolvedPrev;
+    (kind !== "failed" || report.failedStage === "verify") && draftReport.runtime;
+  const previewOnly = kind === "deployed" && !draftReport && !trace && !report.eventLayout &&
+    !receipt && finalStatus === "untested" && !coverageLoss && !unresolvedFinding;
   const eventOnly = kind === "verify" && report.eventLayout?.status === "matched" &&
-    verifyState === "passed" && !dr && !lite && !hasVerifyCmd && !unresolvedPrev;
+    currentStatus === "passed" && !draftReport && !receipt && !hasVerifyCmd && !unresolvedFinding;
 
-  // Measured verdict headline (never a subjective confidence score)
-  let title;
-  if (kind === "failed") {
-    if (report.failedStage === "build") title = "## Draft · Build failed · preview skipped";
-    else if (report.failedStage === "binary") title = `## Draft · ${binaryStageHeading(report.failureReason)} · preview skipped`;
-    else if (report.failedStage === "events") {
-      title = report.eventLayout.status === "mismatch"
-        ? `## Draft · Event layout mismatch · \`${cleanCode(report.eventLayout.path, 180)}\``
-        : "## Draft · Event comparison incomplete";
-    } else if (report.failedStage === "idl") title = "## Draft · Invalid IDL · preview skipped";
-    else if (report.failedStage === "prepare") title = "## Draft · Preview setup failed · preview skipped";
-    else if (report.failedStage === "litesvm") title = "## Draft · Test check blocked deploy · preview skipped";
-    else if (report.failedStage === "deploy") title = "## Draft · Devnet deployment failed";
-    else if (report.failedStage === "onchain_verify") title = "## Draft · On-chain verification mismatch";
-    else if (contradiction) title = "## Draft · Verification failed · preview skipped";
-    else if (dr?.compute?.status === "over_budget") title = "## Draft · Compute budget exceeded · preview skipped";
-    else if (dr?.behavior?.first_difference?.impact) title = `## Draft · ${escapeMd(dr.behavior.first_difference.impact)}`;
-    else if (canTrustReportText && dr?.headline) title = `## Draft · ${escapeMd(dr.headline)}`;
-    else if (verifyState === "incomplete") title = "## Draft · Verification incomplete · preview skipped";
-    else title = "## Draft · Verification failed · preview skipped";
-  } else if (resolvedCase) {
-    title = canTrustReportText && dr?.headline
-      ? `## Draft · Fixed · ${escapeMd(dr.headline)}`
+  return {
+    kind, draftReport, evaluation, receipt, hasVerifyCmd, commandLabel, trace, onchain, contradiction,
+    currentStatus, finalStatus, canTrustReportText, computeReview, runtime, previewOnly, eventOnly,
+    open, unresolvedFindings: unresolved, persistent, resolvedCase, resolvedFromCommit, unresolvedFinding,
+    commit12, baseline, missing, carried, labelsMissing, coverageLoss, comparisonIncomplete, rejectedOnly,
+    cuBaseline, diagnosis, lockBaseline, contention,
+  };
+}
+
+function failureTitle(report, { draftReport, evaluation, contradiction, canTrustReportText, currentStatus }) {
+  if (report.failedStage === "build") return "## Draft · Build failed · preview skipped";
+  if (report.failedStage === "binary") return `## Draft · ${binaryStageHeading(report.failureReason)} · preview skipped`;
+  if (report.failedStage === "events") {
+    return report.eventLayout.status === "mismatch"
+      ? `## Draft · Event layout mismatch · \`${cleanCode(report.eventLayout.path, 180)}\``
+      : "## Draft · Event comparison incomplete";
+  }
+  if (report.failedStage === "idl") return "## Draft · Invalid IDL · preview skipped";
+  if (report.failedStage === "prepare") return "## Draft · Preview setup failed · preview skipped";
+  if (report.failedStage === "litesvm") return "## Draft · Test check blocked deploy · preview skipped";
+  if (report.failedStage === "deploy") return "## Draft · Devnet deployment failed";
+  if (report.failedStage === "onchain_verify") return "## Draft · On-chain verification mismatch";
+  if (contradiction) return "## Draft · Verification failed · preview skipped";
+  if (draftReport?.compute?.status === "over_budget") return "## Draft · Compute budget exceeded · preview skipped";
+  if (!evaluation?.behaviorConflict && draftReport?.behavior?.first_difference?.impact) return `## Draft · ${escapeMd(draftReport.behavior.first_difference.impact)}`;
+  if (canTrustReportText && draftReport?.headline) return `## Draft · ${escapeMd(draftReport.headline)}`;
+  if (currentStatus === "incomplete") return "## Draft · Verification incomplete · preview skipped";
+  return "## Draft · Verification failed · preview skipped";
+}
+
+function reviewTitle(report, review) {
+  const { kind, draftReport, receipt, hasVerifyCmd, trace, onchain, evaluation, rejectedOnly, coverageLoss, currentStatus,
+    resolvedCase, unresolvedFinding, canTrustReportText, computeReview, runtime } = review;
+  if (runtime) return "## Draft · " + runtime.headline;
+  if (kind === "failed") return failureTitle(report, review);
+  if (resolvedCase) {
+    return canTrustReportText && draftReport?.headline
+      ? `## Draft · Fixed · ${escapeMd(draftReport.headline)}`
       : `## Draft · Fixed · \`${cleanCode(resolvedCase, 80)}\``;
-  } else if (
-    lite?.summary?.fixed_count > 0 &&
-    !isLiteSvmBlocking(lite) &&
-    !unresolvedPrev &&
-    verifyState === "passed" &&
-    liteBinaryMatchesCandidate(lite, report.binarySha256 ?? null)
+  }
+  if (
+    receipt?.summary?.fixed_count > 0 &&
+    !isLiteSvmBlocking(receipt) &&
+    !unresolvedFinding &&
+    currentStatus === "passed" &&
+    liteBinaryMatchesCandidate(receipt, report.binarySha256 ?? null)
   ) {
-    title = "## Draft · Fixed · prior test finding resolved";
-  } else if (coverageLoss && ["incomplete","untested"].includes(verifyState)) {
-    title = kind === "verify" ? "## Draft · Review test coverage" : "## Draft · Preview live · review test coverage";
-  } else if (verifyState === "incomplete") {
+    return "## Draft · Fixed · prior test finding resolved";
+  }
+  if (coverageLoss && ["incomplete","untested"].includes(currentStatus)) {
+    return kind === "verify" ? "## Draft · Review test coverage" : "## Draft · Preview live · review test coverage";
+  }
+  if (currentStatus === "incomplete") {
     if (trace && !trace.calls) {
-      title = kind === "verify" ? "## Draft · Program invocation unconfirmed" : "## Draft · Preview live · program invocation unconfirmed";
-    } else if (rejectedOnly) {
-      title = kind === "verify" ? "## Draft · Only rejections observed" : "## Draft · Preview live · only rejections observed";
-    } else if (kind === "verify") {
-      title = drEval?.binaryMatch === "mismatch"
+      return kind === "verify" ? "## Draft · Program invocation unconfirmed" : "## Draft · Preview live · program invocation unconfirmed";
+    }
+    if (rejectedOnly) {
+      return kind === "verify" ? "## Draft · Only rejections observed" : "## Draft · Preview live · only rejections observed";
+    }
+    if (kind === "verify") {
+      return evaluation?.binaryMatch === "mismatch"
         ? "## Draft · Verification inconclusive · binary mismatch"
         : "## Draft · Verification incomplete";
-    } else {
-      title = drEval?.binaryMatch === "mismatch"
-        ? "## Draft · Preview live · verification inconclusive (binary mismatch)"
-        : "## Draft · Preview live · verification incomplete";
     }
-  } else if (verifyState === "skipped") {
+    return evaluation?.binaryMatch === "mismatch"
+      ? "## Draft · Preview live · verification inconclusive (binary mismatch)"
+      : "## Draft · Preview live · verification incomplete";
+  }
+  if (currentStatus === "skipped") {
     if (kind === "verify") {
-      title = unresolvedPrev ? "## Draft · Verification skipped · prior finding unresolved" : "## Draft · Verification skipped";
-    } else {
-      title = unresolvedPrev
-        ? "## Draft · Preview live · verification skipped · prior finding unresolved"
-        : "## Draft · Preview live · verification skipped";
+      return unresolvedFinding ? "## Draft · Verification skipped · prior finding unresolved" : "## Draft · Verification skipped";
     }
-  } else if (verifyState === "changed") {
-    if (dr?.behavior?.status === "changed") {
-      title = kind === "verify" ? "## Draft · Behavior changed · review required" : "## Draft · Preview live · behavior changed";
-    } else if (computeReview) {
-      title = kind === "verify" ? "## Draft · Compute changed" : "## Draft · Preview live · compute changed";
-    } else {
-      title = kind === "verify" ? "## Draft · Changes need review" : "## Draft · Preview live · changes need review";
+    return unresolvedFinding
+      ? "## Draft · Preview live · verification skipped · prior finding unresolved"
+      : "## Draft · Preview live · verification skipped";
+  }
+  if (currentStatus === "changed") {
+    if (draftReport?.behavior?.status === "changed") {
+      return kind === "verify" ? "## Draft · Behavior changed · review required" : "## Draft · Preview live · behavior changed";
     }
-  } else if (unresolvedPrev) {
-    title = kind === "verify"
+    if (computeReview) {
+      return kind === "verify" ? "## Draft · Compute changed" : "## Draft · Preview live · compute changed";
+    }
+    return kind === "verify" ? "## Draft · Changes need review" : "## Draft · Preview live · changes need review";
+  }
+  if (unresolvedFinding) {
+    return kind === "verify"
       ? "## Draft · Verification inconclusive · prior finding unresolved"
       : "## Draft · Preview live · prior finding unresolved";
-  } else if (canTrustReportText && dr?.headline) {
-    title = `## Draft · ${escapeMd(dr.headline)}`;
-  } else if (report.eventLayout?.status === "matched" && !dr && !lite && !hasVerifyCmd && verifyState === "passed") {
-    title = kind === "verify" ? "## Draft · Anchor event layouts match" : "## Draft · Preview live · Anchor event layouts match";
-  } else if (kind === "verify" && trace?.calls && !dr && verifyState === "passed") {
-    title = "## Draft · Test command passed · program invoked";
-  } else if (kind === "verify") {
-    if (verifyState === "observations") title = "## Draft · Verification passed with observations";
-    else if (verifyState === "passed") title = "## Draft · Verification passed";
-    else title = "## Draft · Offline check skipped";
-  } else if (verifyState === "passed" && onchain?.verified) {
-    title = "## Draft · Preview live & verified on devnet";
-  } else if (verifyState === "passed") {
-    title = "## Draft · Preview live · tests passed (bytecode unverified)";
-  } else if (verifyState === "failed" || verifyState === "observations" || lite?.summary?.confirmed_count > 0) {
-    title = "## Draft · Preview live · review test findings";
-  } else {
-    title = "## Draft · Preview live on devnet · behavior unchecked";
   }
+  if (canTrustReportText && draftReport?.headline) {
+    return `## Draft · ${escapeMd(draftReport.headline)}`;
+  }
+  if (report.eventLayout?.status === "matched" && !draftReport && !receipt && !hasVerifyCmd && currentStatus === "passed") {
+    return kind === "verify" ? "## Draft · Anchor event layouts match" : "## Draft · Preview live · Anchor event layouts match";
+  }
+  if (kind === "verify" && trace?.calls && !draftReport && currentStatus === "passed") {
+    return "## Draft · Test command passed · program invoked";
+  }
+  if (kind === "verify") {
+    if (currentStatus === "observations") return "## Draft · Verification passed with observations";
+    if (currentStatus === "passed") return "## Draft · Verification passed";
+    return "## Draft · Offline check skipped";
+  }
+  if (currentStatus === "passed" && onchain?.verified) {
+    return "## Draft · Preview live & verified on devnet";
+  }
+  if (currentStatus === "passed") {
+    return "## Draft · Preview live · tests passed (bytecode unverified)";
+  }
+  if (currentStatus === "failed" || currentStatus === "observations" || receipt?.summary?.confirmed_count > 0) {
+    return "## Draft · Preview live · review test findings";
+  }
+  return "## Draft · Preview live on devnet · behavior unchecked";
+}
 
-  if (runtime) title = "## Draft · " + runtime.headline;
-
-  // Verdict lead (impact + continuity + scope/freshness)
+function reviewLead(report, review) {
+  const { kind, draftReport, commandLabel, onchain, evaluation, coverageLoss, currentStatus, contradiction, persistent,
+    resolvedFromCommit, resolvedCase, unresolvedFinding, finalStatus, canTrustReportText, runtime, previewOnly, eventOnly } = review;
   const leadParts = [];
   if (kind === "failed") {
     if (report.failedStage === "events") {
       leadParts.push(escapeMd(describeEvents(report.eventLayout, report.eventLayout.status !== "mismatch")));
-    } else if (persistsCase) {
-      const since = persistsCommit ? ` (from \`${persistsCommit.slice(0, 7)}\`)` : "";
-      leadParts.push(`Previously reported finding \`${cleanCode(persistsCase, 80)}\`${since} remains.`);
+    } else if (persistent) {
+      const since = persistent.commit ? ` (from \`${persistent.commit.slice(0, 7)}\`)` : "";
+      leadParts.push(`Previously reported finding \`${cleanCode(persistent.case, 80)}\`${since} remains.`);
     } else if (contradiction) {
-      leadParts.push(`${commandLabel} failed despite report status \`${dr.reported_status}\`. Verification failed.`);
-    } else if (dr?.behavior?.first_difference) {
-      const d = dr.behavior.first_difference;
-      const details = [
-        d.expected ? `expected ${escapeMd(d.expected)}` : null,
-        d.observed ? `observed ${escapeMd(d.observed)}` : null,
-      ].filter(Boolean);
-      leadParts.push(
-        details.length
-          ? `Case \`${cleanCode(d.case, 80)}\`: ${details.join(", ")}.`
-          : `Case \`${cleanCode(d.case, 80)}\` differed.`,
-      );
-    } else if (canTrustReportText && dr?.summary) {
-      leadParts.push(escapeMd(dr.summary));
+      leadParts.push(`${commandLabel} failed despite report status \`${draftReport.reported_status}\`. Verification failed.`);
+    } else if (draftReport?.behavior?.first_difference) {
+      leadParts.push(formatDifference(draftReport.behavior.first_difference, " differed"));
+    } else if (canTrustReportText && draftReport?.summary) {
+      leadParts.push(escapeMd(draftReport.summary));
     } else if (report.failureReason) {
       const msg = escapeMd(cleanText(report.failureReason, 240));
       leadParts.push(/[.!?]$/.test(msg) ? msg : `${msg}.`);
     }
-    if (unresolvedPrev) {
-      const fromPart = unresolvedPrev.commit ? ` (from \`${unresolvedPrev.commit.slice(0, 7)}\`)` : "";
-      leadParts.push(`Previous finding \`${cleanCode(unresolvedPrev.case, 80)}\`${fromPart} remains unresolved.`);
+    if (unresolvedFinding) {
+      const fromPart = unresolvedFinding.commit ? ` (from \`${unresolvedFinding.commit.slice(0, 7)}\`)` : "";
+      leadParts.push(`Previous finding \`${cleanCode(unresolvedFinding.case, 80)}\`${fromPart} remains unresolved.`);
     }
     if (report.failedStage !== "deploy" && report.failedStage !== "onchain_verify") {
       leadParts.push("**Devnet preview skipped.** Any existing preview belongs to an earlier commit.");
@@ -1297,24 +1096,24 @@ export function formatComment(report) {
     if (resolvedCase) {
       const fromPart = resolvedFromCommit ? ` (from \`${resolvedFromCommit.slice(0, 7)}\`)` : "";
       leadParts.push(`Previous finding \`${cleanCode(resolvedCase, 80)}\`${fromPart} is now resolved.`);
-    } else if (unresolvedPrev) {
-      const fromPart = unresolvedPrev.commit ? ` (from \`${unresolvedPrev.commit.slice(0, 7)}\`)` : "";
+    } else if (unresolvedFinding) {
+      const fromPart = unresolvedFinding.commit ? ` (from \`${unresolvedFinding.commit.slice(0, 7)}\`)` : "";
       const why =
-        drEval?.binaryMatch === "mismatch"
+        evaluation?.binaryMatch === "mismatch"
           ? "report targeted a different binary"
-          : verifyState === "skipped"
+          : currentStatus === "skipped"
             ? "verification was skipped"
-            : verifyState === "untested"
+            : currentStatus === "untested"
               ? "no verification ran"
-              : dr?.previous_finding?.status === "resolved" && dr.previous_finding.case && dr.previous_finding.case !== unresolvedPrev.case
-                ? `report resolved \`${cleanCode(dr.previous_finding.case, 80)}\`, not \`${cleanCode(unresolvedPrev.case, 80)}\``
+              : draftReport?.previous_finding?.status === "resolved" && draftReport.previous_finding.case && draftReport.previous_finding.case !== unresolvedFinding.case
+                ? `report resolved \`${cleanCode(draftReport.previous_finding.case, 80)}\`, not \`${cleanCode(unresolvedFinding.case, 80)}\``
                 : "original failing check was not reverified against this candidate";
-      leadParts.push(`Previous finding \`${cleanCode(unresolvedPrev.case, 80)}\`${fromPart} remains unresolved (${why}).`);
+      leadParts.push(`Previous finding \`${cleanCode(unresolvedFinding.case, 80)}\`${fromPart} remains unresolved (${why}).`);
     }
-    if (drEval?.binaryMatch === "mismatch") {
+    if (evaluation?.binaryMatch === "mismatch") {
       leadParts.push("Verification is inconclusive because the report binary SHA-256 does not match this candidate.");
-    } else if (canTrustReportText && dr?.summary) {
-      leadParts.push(escapeMd(dr.summary));
+    } else if (canTrustReportText && draftReport?.summary) {
+      leadParts.push(escapeMd(draftReport.summary));
     }
     if (kind === "deployed") {
       const deployPhrase = !report.changed
@@ -1325,17 +1124,17 @@ export function formatComment(report) {
       const verifyPhrase = onchain?.verified
         ? ` and verified on-chain${onchain.last_deployed_slot ? ` at slot ${fmtInt(onchain.last_deployed_slot)}` : ""}`
         : " (on-chain ProgramData unverified)";
-      const testNote = verifyState === "untested" ? " Client behavior was not tested." : "";
+      const testNote = currentStatus === "untested" ? " Client behavior was not tested." : "";
       leadParts.push(`${deployPhrase}${verifyPhrase}.${testNote}`);
     } else if (coverageLoss) {
       leadParts.push("Check the missing coverage before merging. Devnet deployment skipped.");
-    } else if (!(canTrustReportText && dr?.summary)) {
+    } else if (!(canTrustReportText && draftReport?.summary)) {
       const offlineMsg =
-        effectiveVerify === "untested"
+        finalStatus === "untested"
           ? "No verification command or LiteSVM check was configured. Devnet deployment skipped."
-          : effectiveVerify === "skipped"
+          : finalStatus === "skipped"
             ? "Verification was skipped. Devnet deployment skipped."
-            : effectiveVerify === "incomplete"
+            : finalStatus === "incomplete"
               ? "Offline verification was incomplete or inconclusive. Devnet deployment skipped."
               : "Offline verification completed. Devnet deployment skipped.";
       leadParts.push(offlineMsg);
@@ -1355,36 +1154,11 @@ export function formatComment(report) {
     leadParts.splice(0,leadParts.length,escapeMd(describeEvents(report.eventLayout)) +
       " This checks field types and order. Emitting and decoding a real event still need a runtime test.");
   }
+  return leadParts.join(" ");
+}
 
-  const examples = kind === "deployed" && report.previewUrl && report.canSimulate && Array.isArray(report.examples)
-    ? report.examples.map(ex => `[${escapeMd(ex.label)}](${report.previewUrl}#idl?${ex.query})`)
-    : [];
-  const metaSub = [];
-  // GitHub's sticky PR header can cover the author on direct comment links.
-  if (report.reviewAuthor === "0txio[bot]") {
-    title = title.replace(/^## Draft · /, "## ");
-    metaSub.push('<a href="https://0tx.io/draft"><img src="https://avatars.githubusercontent.com/in/6340175?s=40&amp;v=4" width="18" height="18" align="absmiddle" alt=""> Draft by 0txio</a>');
-  }
-  if (!runtime && dr?.scope && drEval?.binaryMatch !== "mismatch") metaSub.push(escapeMd(dr.scope));
-  if (kind === "deployed" && report.expiresAt) {
-    metaSub.push(`Lease ends \`${fmtUtc(report.expiresAt)}\``);
-  }
-  const leadBlock = metaSub.length ? `${leadParts.join(" ")}<br>\n${metaSub.join(" · ")}` : leadParts.join(" ");
-
-  // When the reviewer has concrete examples, put generic controls with the build.
-  const actions = [];
-  if (kind === "deployed" && report.previewUrl) {
-    actions.push(`[Try preview](${report.previewUrl})`);
-    if (report.receiptUploaded) actions.push(`[Receipt](${report.previewUrl}#receipt-card)`);
-    if (report.canSimulate) actions.push(`[Simulate](${report.previewUrl}#idl)`);
-    actions.push(`[Verify result](${report.previewUrl}#verify)`);
-  }
-  if (runLink && !runtime && !eventOnly && !previewOnly) {
-    const replayLabel = kind === "failed" || dr?.reproduce?.command ? "Replay" : null;
-    actions.push(replayLabel ? runActionLink(report, replayLabel) : runLink);
-  }
-
-  // Evidence summary: Ran · Changed · Verified · Unchecked (plus Replay when applicable)
+function checksRun(report, review) {
+  const { kind, draftReport, receipt, hasVerifyCmd, trace, commandLabel, evaluation, contradiction } = review;
   const ranBits = [];
   if (report.eventLayout) {
     const { status, compared, total } = report.eventLayout;
@@ -1392,14 +1166,18 @@ export function formatComment(report) {
       ? escapeMd(describeEvents(report.eventLayout))
       : total ? `Compared ${compared} of ${total} reader event layouts` : "Event comparison unavailable");
   }
-  if (lite) ranBits.push(formatLiteSvmLine(lite));
+  if (receipt) {
+    const partialFix = review.unresolvedFindings.some(item => item.source === "litesvm" &&
+      containsLiteSvmCase(receipt.findings, item.case) && containsLiteSvmCase(receipt.fixed, item.case));
+    ranBits.push(formatLiteSvmLine(receipt, partialFix || hasConflictingEvidence(draftReport)));
+  }
   if (contradiction) {
-    ranBits.push(`${commandLabel} failed (contradicts report \`${dr.reported_status}\`)`);
+    ranBits.push(`${commandLabel} failed (contradicts report \`${draftReport.reported_status}\`)`);
   } else if (trace) {
     ranBits.push(report.verifyCmdOk === false ? "Test command failed on Surfpool" : "Test command passed on Surfpool");
-    if (dr && drEval) ranBits.push(formatReportChecksLine(dr, drEval, true));
-  } else if (dr && drEval) {
-    ranBits.push(formatReportChecksLine(dr, drEval));
+    if (draftReport && evaluation) ranBits.push(formatReportChecksLine(draftReport, evaluation, true));
+  } else if (draftReport && evaluation) {
+    ranBits.push(formatReportChecksLine(draftReport, evaluation));
   } else if (hasVerifyCmd) {
     ranBits.push(commandLabel + (report.verifyCmdOk === false ? " failed" : " passed (no structured report)"));
   } else if (report.failedStage === "report") {
@@ -1412,7 +1190,11 @@ export function formatComment(report) {
     else if (kind === "deployed") ranBits.push("Build & devnet deploy only (no tests configured)");
     else ranBits.push("No checks configured");
   }
+  return ranBits.join(" · ");
+}
 
+function changesObserved(report, review) {
+  const { kind, draftReport, trace, evaluation, coverageLoss, currentStatus, contradiction, resolvedFromCommit, resolvedCase } = review;
   const changedBits = [];
   if (kind === "deployed") {
     const deployLabel = !report.changed
@@ -1439,22 +1221,26 @@ export function formatComment(report) {
               ? "setup failed"
               : report.failedStage === "litesvm"
                 ? "LiteSVM blocked"
-                : verifyState === "incomplete" ? "verification incomplete" : "verification failed";
+                : currentStatus === "incomplete" ? "verification incomplete" : "verification failed";
     changedBits.push(`Deployment skipped (${reason})`);
   }
-  if (coverageLoss && dr?.behavior?.status === "matched") {
+  if (coverageLoss && draftReport?.behavior?.status === "matched") {
     changedBits.push("Coverage changed");
-  } else if (trace && trace.calls === trace.failed && dr?.behavior?.status === "matched") {
+  } else if (trace && trace.calls === trace.failed && draftReport?.behavior?.status === "matched") {
     changedBits.push("Reported match lacks a successful call to the PR program");
-  } else if (conflictingMatch && drEval?.binaryMatch !== "mismatch" && !contradiction) {
+  } else if (evaluation?.behaviorConflict && evaluation?.binaryMatch !== "mismatch" && !contradiction) {
     changedBits.push("Conflicting behavior evidence");
-  } else if (dr?.behavior && drEval?.binaryMatch !== "mismatch" && !contradiction) {
-    const bLabel = { matched: "Behavior matched", changed: "Behavior changed", failed: "Behavior failed", incomplete: "Behavior incomplete", unchecked: "Behavior unchecked" }[dr.behavior.status];
-    if (bLabel) changedBits.push(dr.behavior.summary && !dr.behavior.first_difference ? `${bLabel} (${escapeMd(dr.behavior.summary)})` : bLabel);
+  } else if (draftReport?.behavior && evaluation?.binaryMatch !== "mismatch" && !contradiction) {
+    const bLabel = { matched: "Behavior matched", changed: "Behavior changed", failed: "Behavior failed", incomplete: "Behavior incomplete", unchecked: "Behavior unchecked" }[draftReport.behavior.status];
+    if (bLabel) changedBits.push(draftReport.behavior.summary && !draftReport.behavior.first_difference ? `${bLabel} (${escapeMd(draftReport.behavior.summary)})` : bLabel);
   }
-  if (dr?.compute && drEval?.binaryMatch !== "mismatch" && !contradiction) changedBits.push(`Compute: ${formatComputeLine(dr.compute)}`);
+  if (draftReport?.compute && evaluation?.binaryMatch !== "mismatch" && !contradiction) changedBits.push(`Compute: ${formatComputeLine(draftReport.compute)}`);
   if (resolvedCase) changedBits.push(`Resolved \`${cleanCode(resolvedCase, 80)}\`${resolvedFromCommit ? ` from \`${resolvedFromCommit.slice(0, 7)}\`` : ""}`);
+  return changedBits.join(" · ");
+}
 
+function verifiedEvidence(report, review) {
+  const { kind, trace, onchain, evaluation } = review;
   const verifiedBits = [];
   if (trace) verifiedBits.push(trace.rechecked
     ? "Surfpool program bytes matched the build before and after the test"
@@ -1474,10 +1260,14 @@ export function formatComment(report) {
     verifiedBits.push("Skipped (no verified candidate binary)");
   }
   if (report.expectedHashMatched) verifiedBits.push("Matched expected SHA-256");
-  if (drEval?.binaryMatch === "matched") verifiedBits.push("Report binary SHA-256 matched");
-  else if (drEval?.binaryMatch === "mismatch") verifiedBits.push("Report binary SHA-256 mismatch");
+  if (evaluation?.binaryMatch === "matched") verifiedBits.push("Report binary SHA-256 matched");
+  else if (evaluation?.binaryMatch === "mismatch") verifiedBits.push("Report binary SHA-256 mismatch");
   if (!verifiedBits.length) verifiedBits.push("Offline check only (no devnet upload)");
+  return verifiedBits.join(" · ");
+}
 
+function uncheckedEvidence(report, review) {
+  const { kind, draftReport, receipt, trace, onchain, evaluation, rejectedOnly, baseline, labelsMissing, comparisonIncomplete, currentStatus, unresolvedFinding } = review;
   const uncheckedBits = [];
   if (report.eventLayout) uncheckedBits.push("Runtime event emission and reader decoding");
   if (report.removedTests === null) uncheckedBits.push("Test source comparison unavailable");
@@ -1488,17 +1278,17 @@ export function formatComment(report) {
   }
   if (trace && !trace.calls) uncheckedBits.push("Program invocation unconfirmed. Check DRAFT_RPC_URL and DRAFT_PROGRAM_ID.");
   if (rejectedOnly) uncheckedBits.push("Only rejections observed. Check that a success case uses DRAFT_PROGRAM_ID.");
-  if (verifyState === "untested") uncheckedBits.push("Client behavior was not tested");
-  else if (verifyState === "skipped" && !dr?.checks?.skipped) uncheckedBits.push("Verification checks skipped");
-  if (drEval?.binaryMatch === "mismatch") uncheckedBits.push("Current candidate binary was not verified by the stale report");
-  if (unresolvedPrev) uncheckedBits.push(`Prior finding \`${cleanCode(unresolvedPrev.case, 80)}\` not reverified`);
-  if (dr?.checks?.skipped > 0) uncheckedBits.push(`${fmtInt(dr.checks.skipped)} case${dr.checks.skipped === 1 ? "" : "s"} skipped`);
-  if (lite?.tests?.skipped_targets?.length) {
-    uncheckedBits.push(`${lite.tests.skipped_targets.length} feature-gated Cargo test target${lite.tests.skipped_targets.length === 1 ? "" : "s"} skipped`);
+  if (currentStatus === "untested") uncheckedBits.push("Client behavior was not tested");
+  else if (currentStatus === "skipped" && !draftReport?.checks?.skipped) uncheckedBits.push("Verification checks skipped");
+  if (evaluation?.binaryMatch === "mismatch") uncheckedBits.push("Current candidate binary was not verified by the stale report");
+  if (unresolvedFinding) uncheckedBits.push(`Prior finding \`${cleanCode(unresolvedFinding.case, 80)}\` not reverified`);
+  if (draftReport?.checks?.skipped > 0) uncheckedBits.push(`${fmtInt(draftReport.checks.skipped)} case${draftReport.checks.skipped === 1 ? "" : "s"} skipped`);
+  if (receipt?.tests?.skipped_targets?.length) {
+    uncheckedBits.push(`${receipt.tests.skipped_targets.length} feature-gated Cargo test target${receipt.tests.skipped_targets.length === 1 ? "" : "s"} skipped`);
   }
   if (kind === "deployed" && !onchain?.verified) uncheckedBits.push("Live on-chain ProgramData digest unverified");
-  if (dr?.limitations?.length) {
-    for (const lim of dr.limitations) uncheckedBits.push(escapeMd(lim));
+  if (draftReport?.limitations?.length) {
+    for (const lim of draftReport.limitations) uncheckedBits.push(escapeMd(lim));
   } else if (kind !== "failed") {
     uncheckedBits.push("Mainnet state and unexercised code paths");
   } else if (report.failedStage === "build" || report.failedStage === "binary" || report.failedStage === "prepare") {
@@ -1506,12 +1296,16 @@ export function formatComment(report) {
   } else {
     uncheckedBits.push("Devnet deployment, on-chain verification, and unexercised code paths");
   }
+  return uncheckedBits.join(" · ");
+}
 
+function formatEvidenceRows(report, review) {
+  const { trace, diagnosis, contention } = review;
   const evidenceRows = [
-    `| **Ran** | ${ranBits.join(" · ")} |`,
-    `| **Changed** | ${changedBits.join(" · ")} |`,
-    `| **Verified** | ${verifiedBits.join(" · ")} |`,
-    `| **Unchecked** | ${uncheckedBits.join(" · ")} |`,
+    `| **Ran** | ${checksRun(report, review)} |`,
+    `| **Changed** | ${changesObserved(report, review)} |`,
+    `| **Verified** | ${verifiedEvidence(report, review)} |`,
+    `| **Unchecked** | ${uncheckedEvidence(report, review)} |`,
   ];
   if (trace?.calls) {
     const peak = (cu, count) => cu == null ? "CU unavailable" : fmtInt(cu) + (count > 1 ? " CU peak" : " CU");
@@ -1530,13 +1324,16 @@ export function formatComment(report) {
   }
   if (report.idlFailed) evidenceRows.push("| **Interface** | IDL upload failed. Check the workflow logs. |");
   if (report.receiptFailed) evidenceRows.push("| **Test receipt** | Receipt upload failed. Check the workflow logs. |");
+  return evidenceRows;
+}
 
-  // Collapsible build & lease provenance
-  const details = examples.length ? [actions.join(" · "), ""] : [];
-  if ((dr?.reproduce?.command || dr?.reproduce?.artifact) && drEval?.binaryMatch !== "mismatch") {
+function buildDetails(report, review, extraActions) {
+  const { kind, draftReport, onchain, evaluation } = review;
+  const details = extraActions.length ? [extraActions.join(" · "), ""] : [];
+  if ((draftReport?.reproduce?.command || draftReport?.reproduce?.artifact) && evaluation?.binaryMatch !== "mismatch") {
     const rep = [];
-    if (dr.reproduce.command) rep.push(`\`${dr.reproduce.command}\``);
-    if (dr.reproduce.artifact) rep.push(`artifact \`${cleanCode(dr.reproduce.artifact, 80)}\``);
+    if (draftReport.reproduce.command) rep.push(`\`${draftReport.reproduce.command}\``);
+    if (draftReport.reproduce.artifact) rep.push(`artifact \`${cleanCode(draftReport.reproduce.artifact, 80)}\``);
     details.push(`- **Project replay** ${rep.join(" · ")}`);
   }
   if (report.prHeadSha && report.prHeadSha !== report.commitSha) details.push(`- **PR head** \`${report.prHeadSha.slice(0, 7)}\``);
@@ -1570,40 +1367,15 @@ export function formatComment(report) {
   }
   if (report.binaryBytes && report.binarySha256) {
     details.push("", `**Binary SHA-256** · ${fmtBytes(report.binaryBytes)}`, "", "```text", report.binarySha256, "```");
-    if (kind === "deployed" && report.programId && !dr?.reproduce?.command) {
+    if (kind === "deployed" && report.programId && !draftReport?.reproduce?.command) {
       details.push("", `**Verify on-chain** · \`solana program dump -u d ${report.programId} /tmp/prog.so && head -c ${report.binaryBytes} /tmp/prog.so | shasum -a 256\``);
     }
   }
+  return details;
+}
 
-  const out = [
-    COMMENT_MARKER,
-    evidenceLocator({
-      kind,
-      status: kind === "deployed" ? (report.changed ? report.deployKind ?? "deploy" : "unchanged") : kind,
-      runs,
-      verify: effectiveVerify,
-      verified_onchain: Boolean(onchain?.verified),
-      commit: commit12 ?? undefined,
-      binary_sha256: report.binarySha256 ? report.binarySha256.slice(0, 12) : undefined,
-      scope: report.commentScope,
-      coverage: baseline,
-      cu_baseline: cuBaseline,
-      diagnosis,
-      lock_baseline: lockBaseline,
-      contention,
-      coverage_warning: coverageLoss || undefined,
-      program_id: report.programId,
-      run_id: report.runId,
-      attempt: report.runAttempt,
-      open_finding: serializeOpenFinding(nextOpenFinding),
-      ...(nextOtherOpen.length ? { other_open_findings: nextOtherOpen } : {}),
-    }),
-    title,
-    "",
-    leadBlock,
-    ...(actions.length ? ["", (examples.length ? examples : actions).join(" · ")] : []),
-  ];
-
+function appendWarnings(out, report, review) {
+  const { missing, carried, contention } = review;
   if (contention?.new_conflicts) {
     const {new_conflicts:added,matched_pairs:total,example} = contention;
     const pairs = total === 1 ? "matched transaction pair" : "matched transaction pairs";
@@ -1634,6 +1406,86 @@ export function formatComment(report) {
   if (report.rollbackReceipt !== undefined) {
     out.push("", rollbackNote(report.rollbackReceipt, report.binarySha256));
   }
+}
+
+export function formatComment(report) {
+  return renderReview(report).body;
+}
+
+// Action outputs and the sticky comment share the same decision, even when posting fails.
+export function renderReview(report) {
+  const prev = report.previousEvidence ?? null;
+  const runs = Number.isInteger(prev?.runs) && prev.runs >= 1 ? prev.runs + 1 : 1;
+  const runLink = runActionLink(report);
+  if (report.kind === "closed") return { body: closedComment(report, runs, runLink) };
+
+  const review = assessReview(report, prev);
+  const { kind, draftReport, evaluation, runtime, previewOnly, eventOnly, onchain, baseline, coverageLoss, commit12,
+    cuBaseline, diagnosis, open, finalStatus, lockBaseline, contention } = review;
+  const findings = collectFindings(report, review);
+  const nextOtherOpen = open.slice(1).map(serializeOpenFinding).filter(Boolean);
+  let title = reviewTitle(report, review);
+  const lead = reviewLead(report, review);
+  const examples = kind === "deployed" && report.previewUrl && report.canSimulate && Array.isArray(report.examples)
+    ? report.examples.map(ex => `[${escapeMd(ex.label)}](${report.previewUrl}#idl?${ex.query})`)
+    : [];
+  const metaSub = [];
+  // GitHub's sticky PR header can cover the author on direct comment links.
+  if (report.reviewAuthor === "0txio[bot]") {
+    title = title.replace(/^## Draft · /, "## ");
+    metaSub.push('<a href="https://0tx.io/draft"><img src="https://avatars.githubusercontent.com/in/6340175?s=40&amp;v=4" width="18" height="18" align="absmiddle" alt=""> Draft by 0txio</a>');
+  }
+  if (!runtime && draftReport?.scope && evaluation?.binaryMatch !== "mismatch") metaSub.push(escapeMd(draftReport.scope));
+  if (kind === "deployed" && report.expiresAt) {
+    metaSub.push(`Lease ends \`${fmtUtc(report.expiresAt)}\``);
+  }
+  const leadBlock = metaSub.length ? `${lead}<br>\n${metaSub.join(" · ")}` : lead;
+
+  // When the reviewer has concrete examples, put generic controls with the build.
+  const actions = [];
+  if (kind === "deployed" && report.previewUrl) {
+    actions.push(`[Try preview](${report.previewUrl})`);
+    if (report.receiptUploaded) actions.push(`[Receipt](${report.previewUrl}#receipt-card)`);
+    if (report.canSimulate) actions.push(`[Simulate](${report.previewUrl}#idl)`);
+    actions.push(`[Verify result](${report.previewUrl}#verify)`);
+  }
+  if (runLink && !runtime && !eventOnly && !previewOnly) {
+    const replayLabel = kind === "failed" || draftReport?.reproduce?.command ? "Replay" : null;
+    actions.push(replayLabel ? runActionLink(report, replayLabel) : runLink);
+  }
+
+  const evidenceRows = formatEvidenceRows(report, review);
+  const details = buildDetails(report, review, examples.length ? actions : []);
+  const out = [
+    COMMENT_MARKER,
+    evidenceLocator({
+      kind,
+      status: kind === "deployed" ? (report.changed ? report.deployKind ?? "deploy" : "unchanged") : kind,
+      runs,
+      verify: finalStatus,
+      verified_onchain: Boolean(onchain?.verified),
+      commit: commit12 ?? undefined,
+      binary_sha256: report.binarySha256 ? report.binarySha256.slice(0, 12) : undefined,
+      scope: report.commentScope,
+      coverage: baseline,
+      cu_baseline: cuBaseline,
+      diagnosis,
+      lock_baseline: lockBaseline,
+      contention,
+      coverage_warning: coverageLoss || undefined,
+      program_id: report.programId,
+      run_id: report.runId,
+      attempt: report.runAttempt,
+      open_finding: serializeOpenFinding(open[0]),
+      ...(nextOtherOpen.length ? { other_open_findings: nextOtherOpen } : {}),
+    }),
+    title,
+    "",
+    leadBlock,
+    ...(actions.length ? ["", (examples.length ? examples : actions).join(" · ")] : []),
+  ];
+
+  appendWarnings(out, report, review);
 
   if (findings.length && !(runtime && findings.length === 1 && findings[0].title === runtime.headline)) {
     const badge = { P0: "**[P0 · Blocking]**", P1: "**[P1 · Review]**", P2: "**[P2 · Note]**" };
@@ -1647,21 +1499,27 @@ export function formatComment(report) {
   if (compact) {
     const label = runtime ? "Command exits and verification details" : eventOnly ? "Event check details" : "Build, verification and lease details";
     out.push("", "<details><summary>" + label + "</summary>", "");
-    if (runtime) out.push(escapeMd(dr.summary), "", runtime.details, "", escapeMd(dr.scope), "");
+    if (runtime) out.push(escapeMd(draftReport.summary), "", runtime.details, "", escapeMd(draftReport.scope), "");
   } else {
     out.push("", "### Evidence", "");
   }
   out.push("| Scope | Measured result |", "| --- | --- |", ...evidenceRows);
   if (compact) out.push("", ...details, "", "</details>");
 
-  out.push("", buildAgentGuidance(report, { kind, dr, drEval, verifyState, computeReview, resolvedCase, unresolvedPrev, coverageLoss, diagnosis, contention }));
+  out.push("", buildAgentGuidance(report, review));
 
   if (!compact && details.length) {
     out.push("", "<details>", "<summary>Build & lease details</summary>", "", ...details, "", "</details>");
   }
 
   out.push("", footerLine(report, { runs }));
-  return out.join("\n");
+  return {
+    body: out.join("\n"),
+    verifyStatus: finalStatus,
+    coverageWarning: coverageLoss,
+    diagnosis: readDiagnosis(diagnosis),
+    contention: readContention(contention),
+  };
 }
 
 export async function directIdentity(env, fetchImpl = fetch) {
