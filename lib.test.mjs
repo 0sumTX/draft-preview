@@ -1918,7 +1918,7 @@ async function historyFixture(t) {
 function assertMissingHistory({ body, out, saved }) {
   assert.equal(saved.verify, "incomplete");
   assert.match(out, /^status=incomplete$/m);
-  assert.match(body, /PR history unavailable/i);
+  assert.match(body, /PR history unavailable.*Current checks passed/);
   assert.doesNotMatch(body, /Fixed ·|Withdraw fixed|Everything repaired|is now resolved|Verification passed/);
 }
 
@@ -1972,10 +1972,13 @@ test("repair history distinguishes denied reads from denied writes and preserves
     failGithub("GET", code);
     assertMissingHistory(await push(repair));
   }
-  assert.equal((await push(issue, {}, "deploy")).saved.verify, "failed");
+  const failed = await push(issue, {}, "deploy");
+  assert.equal(failed.saved.verify, "failed");
+  assert.doesNotMatch(failed.body, /Current checks passed/);
   assert.deepEqual(requests, []);
   const preview = await push(repair, {}, "deploy");
   assert.match(preview.out, /^status=deployed$/m);
+  assert.match(preview.body, /PR history unavailable.*Current checks passed/);
   assert.equal(preview.saved.verify, "incomplete");
   assert.ok(requests.includes("PUT /"));
   failGithub("PATCH", 403);

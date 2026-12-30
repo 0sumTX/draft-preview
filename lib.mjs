@@ -983,7 +983,7 @@ function assessReview(report, prev) {
 
   return {
     kind, draftReport, evaluation, receipt, hasVerifyCmd, commandLabel, trace, onchain, contradiction,
-    currentStatus, finalStatus, canTrustReportText, computeReview, runtime, previewOnly, eventOnly,
+    currentStatus, finalStatus, currentChecksPassed: verifyStatus === "passed", canTrustReportText, computeReview, runtime, previewOnly, eventOnly,
     open, findingOverflow, unresolvedFindings: unresolved, persistent, resolvedCase, resolvedFromCommit, unresolvedFinding,
     commit12, baseline, missing, carried, labelsMissing, coverageLoss, comparisonIncomplete, rejectedOnly,
     cuBaseline, diagnosis, lockBaseline, contention,
@@ -1411,7 +1411,8 @@ function buildDetails(report, review, extraActions) {
 function appendWarnings(out, report, review) {
   const { missing, carried, contention } = review;
   if (report.historyUnavailable) {
-    out.push("", "> **PR history unavailable.** Draft could not check for unresolved findings. Restore access to the original review and rerun verification.");
+    const current = review.currentChecksPassed ? "Current checks passed. " : "";
+    out.push("", `> **PR history unavailable.** ${current}Draft could not check for unresolved findings. Rerun when the PR history is available.`);
   }
   if (review.findingOverflow) out.push("", FINDING_OVERFLOW_WARNING);
   if (contention?.new_conflicts) {
