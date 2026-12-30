@@ -7,7 +7,7 @@ import { inspectJS, sampleLabel } from "./compat-js.mjs";
 import { compareCommands, comparisonLabels, installCell } from "./runtime-review.mjs";
 
 const demoUrl = "https://github.com/0sumTX/draft-preview/actions/runs/52610443317";
-const guide = "https://github.com/0sumTX/draft-preview/blob/v1.14.1/GUIDE.md#rehearse-a-solana-rule-change";
+const guide = "https://github.com/0sumTX/draft-preview/blob/v1.14.2/GUIDE.md#rehearse-a-solana-rule-change";
 const check = "npx @0tx/cli preflight";
 const demoHelp = "See the same upgrade on two CLIs · Recorded demo\n  " + check + " --demo";
 

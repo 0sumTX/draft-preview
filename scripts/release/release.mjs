@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -37,7 +37,8 @@ function fixture(local, repo, commit) {
 // QuickNode's framework projects contain no JS/TS. Use the packaged parser
 // directly here so the eight-line CLI display limit cannot hide a lost match.
 async function checkBuilders(dir, installed) {
-  const { inspectJS } = await import(pathToFileURL(join(installed, "compat-js.mjs")));
+  const parser = join(installed, "src/compatibility/javascript.mjs");
+  const { inspectJS } = await import(pathToFileURL(existsSync(parser) ? parser : join(installed, "compat-js.mjs")));
   const files = git(dir, "ls-tree", "-r", "--name-only", pins.developers).split("\n").filter(f => /\.[cm]?[jt]sx?$/.test(f));
   const expected = [], actual = [], control = [];
   const call = "createTransactionMessage({ version: 0 })";
@@ -89,7 +90,9 @@ async function checkPackage() {
   assert.match(execFileSync(process.execPath, [cli, "preflight", "--demo"], { cwd: clean, encoding: "utf8" }), /Recorded demo/);
   const runner = fileURLToPath(new URL("run.mjs", import.meta.url));
   execFileSync(process.execPath, [runner, examples, join(out, "quicknode"), cli, "preflight"], { stdio: "inherit" });
-  const { stats } = JSON.parse(readFileSync(join(out, "quicknode/report.json")));
+  const { stats, scanner } = JSON.parse(readFileSync(join(out, "quicknode/report.json")));
+  const modules = pack.files.map(f => f.path).filter(path => path.endsWith(".mjs"));
+  assert.deepEqual(Object.keys(scanner).sort(), modules.sort(), "Missing module hashes in QuickNode evidence");
   const builders = await checkBuilders(js, installed);
   assert.equal(git(checkout, "rev-parse", "HEAD"), sha, "Candidate changed during verification");
   const result = { sha, version: pkg.version, tarball: pack.filename, sha256: digest, node: process.version,

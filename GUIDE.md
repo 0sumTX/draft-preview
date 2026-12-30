@@ -18,14 +18,14 @@ Run `npx @0tx/cli --version` or `npx @0tx/cli -v` to see the installed version. 
 
 **Read the status beside each SIMD.** ● Live means the change was active on both mainnet and devnet at the snapshot date. ◐ shows how many rollout steps were active. ○ marks an inactive change, a proposal or work in development. The label applies to the named change. For example, ○ Not live beside `ExtendProgram` removal means the removal was inactive.
 
-The Dec 30, 2026 PT snapshot uses finalized mainnet slot `487856154` and devnet slot `538804453` for v1 transactions, all five rent steps and `ExtendProgram` removal. The proposal and development labels follow the Solana Foundation pages below. A proposed change may never activate. Confirm your target cluster before changing a release.
+The Dec 30, 2026 PT snapshot uses finalized mainnet slot `487968940` and devnet slot `538906514` for v1 transactions, all five rent steps and `ExtendProgram` removal. The proposal and development labels follow the Solana Foundation pages below. A proposed change may never activate. Confirm your target cluster before changing a release.
 
 | What Draft found | What to do next |
 | --- | --- |
 | `solana program extend` | If `ExtendProgram` is disabled, this step can fail before the new build is installed. Check [automatic resizing and removal](https://solana.com/upgrades/simpler-program-deploys) separately. |
 | `solana program deploy` or a CLI version | Run `solana --version` inside the release job. Rehearse that exact command with a larger build. |
-| `maxSupportedTransactionVersion: 0` in JS or TypeScript | [v1 transactions](https://solana.com/upgrades/larger-transaction-sizes) are live on devnet and mainnet (SIMD-0385). A v0 limit can reject a v1 read with RPC error `-32015`. Test the reader with a limit of 1 on both versions. |
-| `maxSupportedTransactionVersion: 1` in JS or TypeScript | [v2 transactions](https://solana.com/upgrades/post-quantum-transaction-signing) are in development (SIMD-0759). Replay a v2 response before raising the limit. The scan cannot check decoding or cluster activation. |
+| `maxSupportedTransactionVersion: 0` on a block or transaction read | [v1 transactions](https://solana.com/upgrades/larger-transaction-sizes) are live on devnet and mainnet (SIMD-0385). A v0 limit can reject a v1 read with RPC error `-32015`. Test the reader with a limit of 1 on both versions. |
+| `maxSupportedTransactionVersion: 1` on a block or transaction read | [v2 transactions](https://solana.com/upgrades/post-quantum-transaction-signing) are in development (SIMD-0759). Replay a v2 response before raising the limit. The scan cannot check decoding or cluster activation. |
 | Fixed rent rate | [Rent changes in stages](https://solana.com/upgrades/reduced-rent) (SIMD-0437). Compare the deposit with `getMinimumBalanceForRentExemption(dataLength)` for the same account size on your target cluster. Keep any safety margin separate. |
 | Code that builds v0 transactions | [v0 removal](https://solana.com/upgrades/transaction-v0-removal) is proposed with no activation date (SIMD-0741). Try the same instructions in v1 with lookup table addresses inlined. Check the serialized size and account count. Keep historical v0 decoding. |
 | A program in `target/deploy/*.so` | Confirm the release build uses sBPF v3 or later for Draft uploads. A header alone cannot establish that the program runs. |
@@ -51,6 +51,8 @@ This displays [six recorded local runs](examples/hello/) without reading your re
 Start with the file and line. Draft labels Rust, JavaScript and TypeScript test files and fixtures by path. It also marks Rust code under direct test attributes. Application findings appear first. A match in a test can be useful as a replay case. Check the release path separately.
 
 Draft parses JavaScript and TypeScript locally, including JSX and TSX. It follows named Solana imports, aliases and simple same-file constants. A Kit call such as `build({ version })` can surface even when the import was renamed. Dynamic values, cross-file wrappers and runtime overrides can hide a match. Draft does not execute your code or load your compiler configuration.
+
+Draft flags `maxSupportedTransactionVersion` in JS and TypeScript when it can connect the options to a block or transaction read. It recognizes `getBlock`, `getTransaction`, their parsed and batch variants, JSON-RPC method and params objects, and literal method names passed to `rpc`, `rpcCall`, `rpcRequest`, `_rpcRequest`, `request` or `read`. It follows simple same-file `const` options. Standalone settings, transaction sizing and builder options alone produce no reader warning. Custom wrappers and dynamic methods can hide reads.
 
 `embedded JS` marks JavaScript parsed inside a `String.raw` template. Line numbers refer to the original file. Draft leaves interpolated values unknown and skips fragments it cannot parse as JavaScript. A match alone cannot establish that a script runs in a browser.
 
@@ -91,7 +93,7 @@ Check both the exit code and the installed bytes. A command can fail after insta
 
 **To block new regressions**, pass `--fail-on-regression` and a `--base` for each workflow. A new local regression exits 1 even if the rule is inactive or activation is unchecked. Without the flag, a failure limited to an unobserved rule can remain advisory. Failures under both rules or the observed active rule still fail. Incomplete command evidence exits 2 unless a failure takes precedence.
 
-For GitHub Actions, use `0sumTX/draft-preview@v1.14.1` and put the same flags in the `runtime` command in `verify-cmd`.
+For GitHub Actions, use `0sumTX/draft-preview@v1.14.2` and put the same flags in the `runtime` command in `verify-cmd`.
 
 ## Install the workflow
 
@@ -290,7 +292,7 @@ If you require positive evidence in CI, check that the Action output `verify-sta
 **PR review.** Use a trusted same-repo job after checkout with Agave already on `PATH`. The existing [report contract](#structured-report-contract-0txdraftreportv1) puts the result in the Draft review. Use a fresh report filename inside the workspace. Use `comment: false` for a job summary only. The standalone CLI also writes a GitHub step summary when no report path is set.
 
 ```yaml
-- uses: 0sumTX/draft-preview@v1.14.1
+- uses: 0sumTX/draft-preview@v1.14.2
   with:
     mode: verify
     so-path: larger.so
@@ -337,7 +339,7 @@ The PR and job summary separate the command result, byte checks and observed cal
 
 **Program invocation unconfirmed** means Draft saw no completed call to this ID. **Only rejections observed** means every observed call to this ID failed. Both leave `verify-status=incomplete` even with a passing report. Expected rejection tests can still deploy a preview. Check that a success case uses `DRAFT_PROGRAM_ID`. A failed command or blocking report still takes priority.
 
-Draft reads runtime logs from the local HTTP RPC during the test. It counts completed invocations, including nested calls, in `simulateTransaction`, failed preflights and confirmed `sendTransaction` results. It shows the highest observed compute units (CU) per call separately for successes and rejections. A parent call can include work done by other programs. Repeated simulations count separately. These measurements describe the local run only.
+Draft reads runtime logs from the local HTTP RPC during the test. For confirmed submissions it requests transaction history through version 1. It counts completed invocations, including nested calls, in `simulateTransaction`, failed preflights and confirmed `sendTransaction` results. It shows the highest observed compute units (CU) per call separately for successes and rejections. A parent call can include work done by other programs. Repeated simulations count separately. These measurements describe the local run only.
 
 Coverage is limited to traffic through Draft's RPC. Draft forwards larger messages but skips tracing requests over 256 KiB and responses over 2 MiB. It checks up to 64 distinct submitted signatures at command exit. Missing logs, pending transactions, other transports and other RPC endpoints can leave calls unobserved. Tests can change the local environment. A call alone cannot establish what the test asserted.
 
@@ -377,10 +379,12 @@ Ten swaps on separate pools can all pass and use identical compute while their c
 Draft compares successful transactions from `surfpool-test` against the first eligible passing run in the same PR review. Two transactions conflict when both reference an account and at least one requests write access. Draft counts each pair once, including conflicts from a shared fee payer. If that payer already made a pair conflict, adding another shared write adds zero new conflicts for that pair.
 
 - **Matching.** Draft compares unique transactions present in both runs. The RPC method, message version, payer, signers, account set, programs, instruction data and ordered account references must match. Draft resolves account indices to addresses before comparing permissions. A writable flag can reorder the address list. The [CU comparison](#compute-diagnosis) still requires matching permissions.
-- **Limits.** Use base64 legacy or v0 transactions without address lookup tables. The comparison needs two or more matched transactions. A first run, unavailable history, a partial trace, unsupported packets or more than 64 candidates can leave the output empty. Use distinct, stable test payers and pools to exercise independent swaps.
+- **Account access unchecked.** Draft compares base64 legacy and v0 transactions with static addresses. A successful packet with a v1 prefix is counted separately. Draft can still compare the matched legacy and v0 pairs. For example, if 10 transactions match and the eleventh uses v1, the 45 pairs cover only the first 10. Draft does not infer account access or a compute delta for the v1 transaction.
+- **Unchecked requests.** Match each number to the order Draft read `sendTransaction` and `simulateTransaction` requests, starting at 1. Both methods share the sequence, including requests for other programs. Draft lists up to 64 gaps in the review and writes any additional ones to the job log. A missing transaction status or missing logs leave the trace incomplete. Unconfirmed requests stay out of the successful transaction count.
+- **Limits.** Other unreadable packets, address lookup tables, a partial trace, unavailable history or more than 64 successful transactions prevent comparison. Draft needs a prior baseline and at least two unique matches. Use distinct, stable test payers and pools to exercise independent swaps.
 - **Meaning.** This advisory describes requested account access among observed transactions. It measures neither throughput nor confirmation time. It leaves verification and deployment decisions unchanged.
 
-Parse `surfpool-contention` only when nonempty. Zero new conflicts means a comparison ran. `new_conflicts` and `removed_conflicts` track individual pairs, so both can be positive even when the totals match. The optional `example` gives the one-based instruction and account positions of a shared account. The reference commit appears when available.
+Check `surfpool-contention-skipped` for the number of observed successful transactions with unreadable account access. It includes v1 packets and is empty without a Surfpool run. A zero count alone does not establish a comparison. Parse `surfpool-contention` only when nonempty. Zero new conflicts means a comparison ran on the matched pairs. `new_conflicts` and `removed_conflicts` track individual pairs, so both can be positive even when the totals match. The optional `example` gives the one-based instruction and account positions of a shared account. The reference commit appears when available.
 
 ```json
 {
@@ -615,9 +619,9 @@ mode: ${{ github.event.action == 'labeled' && 'extend' || 'auto' }}
 
 The direct Action returns `event-layout` as JSON with `status` (`matched`, `mismatch`, `incomplete`), `compared`, `total` and, where available, the first difference (`path`, `reason`, `program`, `reader`, `programBytes`, `readerBytes`). The output is empty when the check did not run. Other checks also contribute to `verify-status`.
 
-`lease-id`, `program-id`, `preview-url`, `explorer-url`, `receipt-url`, `deploy-tx-url`, `deploy-kind`, `binary-sha256`, `upload-verification`, `onchain-verified`, `litesvm-status`, `verify-status`, `coverage-warning`, `surfpool-invocations`, `surfpool-max-cu`, `surfpool-diagnosis`, `surfpool-contention`, `expires-at`, `free-extensions-remaining`, `next-extension-at`, `status`, `recovered-sol`.
+`lease-id`, `program-id`, `preview-url`, `explorer-url`, `receipt-url`, `deploy-tx-url`, `deploy-kind`, `binary-sha256`, `upload-verification`, `onchain-verified`, `litesvm-status`, `verify-status`, `coverage-warning`, `surfpool-invocations`, `surfpool-max-cu`, `surfpool-diagnosis`, `surfpool-contention`, `surfpool-contention-skipped`, `expires-at`, `free-extensions-remaining`, `next-extension-at`, `status`, `recovered-sol`.
 
-The reusable workflow exposes `verify-status`, `coverage-warning`, `surfpool-invocations`, `surfpool-max-cu`, [`surfpool-diagnosis`](#compute-diagnosis) and [`surfpool-contention`](#account-conflicts). A false warning flag means Draft raised no warning. Baseline data may be unavailable. The invocation count is zero when a command ran without an observed call and empty when it never ran. The maximum is the highest measured CU for a single call, including rejections. It stays empty when no CU reading is available.
+The reusable workflow exposes `verify-status`, `coverage-warning`, `surfpool-invocations`, `surfpool-max-cu`, [`surfpool-diagnosis`](#compute-diagnosis), [`surfpool-contention`](#account-conflicts) and `surfpool-contention-skipped`. Check the conflict outputs separately from test coverage. Baseline data may be unavailable. The invocation count is zero when a command ran without an observed call and empty when it never ran. The maximum is the highest measured CU for a single call, including rejections. It stays empty when no CU reading is available.
 
 After deployment or renewal, `expires-at` is the live deadline. `free-extensions-remaining` includes zero when exhausted. `next-extension-at` is the ISO-8601 time from which renewal is available. These values describe the lease. A standalone run needs GitHub OIDC or an explicit `lease-key` to save a preview for renewal. Missing renewal data leaves the corresponding outputs empty. A successful `mode: extend` returns `status: extended`.
 

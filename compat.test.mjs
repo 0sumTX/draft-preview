@@ -139,6 +139,43 @@ test("Kit import aliases and local constants count, unrelated names and shadowed
   assert.doesNotMatch(stdout,/other\.ts:|Partial/);
 });
 
+test("transaction sizing, construction and defaults are not block or transaction reads",t=>{
+  const {init,write,run}=fixture(t);
+  init();
+  write("builder.ts",[
+    'merged.txnSize({maxSupportedTransactionVersion: 0});',
+    'await builder.build({maxSupportedTransactionVersion: 0});',
+    'const defaults = {defaultBuildOption: {maxSupportedTransactionVersion: 0}};',
+    'const unrelated = {maxSupportedTransactionVersion: 1};',
+    'builder.compileToV0Message();',
+    'unknownWrapper({maxSupportedTransactionVersion: 0});',
+    'console.log("getBlock", {maxSupportedTransactionVersion: 1});',
+  ].join("\n"));
+  const {stdout}=run();
+  assert.doesNotMatch(stdout,/RPC limit|SIMD-0385|SIMD-0759|-32015|Partial/);
+  assert.match(stdout,/builder\.ts:5 · compileToV0Message/);
+});
+
+test("reader options follow the actual argument, lexical scope and raw RPC params",t=>{
+  const {init,write,run}=fixture(t);
+  init();
+  write("mixed.ts",[
+    'const cap = 0, opts = {maxSupportedTransactionVersion: cap};',
+    'builder.build(opts);',
+    'function read() { const cap = 1; rpc?.getBlock?.(slot, opts); }',
+    'rpc.getParsedTransaction(sig, opts);',
+    'rpc("getTransaction", [sig, {maxSupportedTransactionVersion: 1}]);',
+    'const body = {method:"getBlock", params:[slot,{maxSupportedTransactionVersion: 0}]};',
+    'rpc.getBlock(slot, {custom:{maxSupportedTransactionVersion: 1}});',
+    'rpc.getBalance(account, {maxSupportedTransactionVersion: 0});',
+    'const send = {method:"sendTransaction", params:[tx,{maxSupportedTransactionVersion: 0}]};',
+  ].join("\n"));
+  const {stdout}=run();
+  assert.deepEqual(stdout.match(/mixed\.ts:\d+ · RPC limit v\d/g),[
+    "mixed.ts:1 · RPC limit v0","mixed.ts:6 · RPC limit v0","mixed.ts:5 · RPC limit v1",
+  ]);
+});
+
 test("RPC limits follow local constants and exclude types, prose, comments and overridden properties",t=>{
   const {init,write,run}=fixture(t);
   init();
@@ -148,13 +185,13 @@ test("RPC limits follow local constants and exclude types, prose, comments and o
     '`;',
     'type Limit = { maxSupportedTransactionVersion: 1 };',
     'const maxSupportedTransactionVersion = 0 as const;',
-    'reader({maxSupportedTransactionVersion});',
-    'reader({maxSupportedTransactionVersion: 1 as const});',
-    'reader({maxSupportedTransactionVersion: 0, ...config});',
-    'reader({maxSupportedTransactionVersion: n});',
-    'reader({maxSupportedTransactionVersion: 0, maxSupportedTransactionVersion: 2});',
+    'rpc.getBlock(slot, {maxSupportedTransactionVersion});',
+    'rpc.getBlock(slot, {maxSupportedTransactionVersion: 1 as const});',
+    'rpc.getBlock(slot, {maxSupportedTransactionVersion: 0, ...config});',
+    'rpc.getBlock(slot, {maxSupportedTransactionVersion: n});',
+    'rpc.getBlock(slot, {maxSupportedTransactionVersion: 0, maxSupportedTransactionVersion: 2});',
     'const quoted = /maxSupportedTransactionVersion: 1/;',
-    'reader({maxSupportedTransactionVersion: 1n});',
+    'rpc.getBlock(slot, {maxSupportedTransactionVersion: 1n});',
     '/* {maxSupportedTransactionVersion: 0} */',
   ].join("\n"));
   const {stdout}=run();
@@ -190,7 +227,7 @@ test("test and fixture matches are labelled and never displace a source finding"
   mkdirSync(join(cwd,"fixtures"));
   const call="createTransactionMessage({version:0});\n";
   write("a.test.ts",call.repeat(8));
-  write("fixtures/f.ts","rpc({maxSupportedTransactionVersion:0});");
+  write("fixtures/f.ts","rpc.getTransaction(sig, {maxSupportedTransactionVersion:0});");
   write("z.ts",call);
   const {stdout}=run();
   assert.match(stdout,/z\.ts:1 · createTransactionMessage\n[\s\S]*a\.test\.ts:1 · createTransactionMessage · test file/);
@@ -217,10 +254,10 @@ test("non-JS templates and interpolation values never become literal RPC limits"
   write("client.ts",[
     'const helper = String.raw`mod observer { use std::thread::current; let rent = Rent::get(); }`;',
     'const client = String.raw`',
-    '  reader({maxSupportedTransactionVersion: ${version}});',
-    '  reader({maxSupportedTransactionVersion: 1});',
+    '  rpc.getBlock(slot, {maxSupportedTransactionVersion: ${version}});',
+    '  rpc.getBlock(slot, {maxSupportedTransactionVersion: 1});',
     '`;',
-    'reader({maxSupportedTransactionVersion: 0});',
+    'rpc.getBlock(slot, {maxSupportedTransactionVersion: 0});',
   ].join("\n"));
   const {stdout}=run();
   assert.match(stdout,/client\.ts:4 · RPC limit v1 .* · embedded JS/);
@@ -251,12 +288,12 @@ test("rent calculations follow local units, respect shadowing and skip live quot
 test("v1 limits get a separate v2 advisory and cannot crowd out a v0 match",t=>{
   const {init,write,run}=fixture(t);
   init();
-  write("batch.js",'const config = {"maxSupportedTransactionVersion": 1};\n'.repeat(9));
+  write("batch.js",'rpc.getBlock(slot, {"maxSupportedTransactionVersion": 1});\n'.repeat(9));
   const {stdout}=run();
   assert.match(stdout,/v2.*SIMD-0759/);
   assert.match(stdout,/Additional matches omitted/);
   assert.doesNotMatch(stdout,/SIMD-0385|-32015|No matching/);
-  write("viewer.ts","const config = {maxSupportedTransactionVersion: 0};");
+  write("viewer.ts","const config = {maxSupportedTransactionVersion: 0}; rpc.getTransaction(sig, config);");
   const mixed=run().stdout;
   assert.match(mixed,/SIMD-0385[\s\S]*viewer\.ts:1[\s\S]*SIMD-0759[\s\S]*batch\.js:1/);
   assert.equal(mixed.match(/viewer\.ts:1/g)?.length,1);

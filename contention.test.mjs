@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { messageKey } from "./compute.mjs";
-import { lockMessage } from "./contention.mjs";
+import { lockMessage, recordLocks } from "./contention.mjs";
 import { formatComment, parseEvidenceLocator } from "./lib.mjs";
 import { observeLogs } from "./surfpool.mjs";
 
@@ -116,11 +116,55 @@ test("a transaction counts once even for two program invocations and a later fai
   assert.equal(parseEvidenceLocator(review([failure,swap(1)],before)).contention,undefined);
 });
 
+test("a successful v1 transaction leaves the 45 v0 pairs comparable and makes the gap visible", () => {
+  // Unsigned static-account v1 packet compiled with Kit 8.6.0.
+  const wire = Buffer.concat([
+    Buffer.from([0x81,1,0,2,12,0,0,0]), Buffer.alloc(32), Buffer.from([1,4]),
+    ...[80,40,5,13].map(n => Buffer.alloc(32,n)),
+    Buffer.from("400d03000000100002020100010303","hex"), Buffer.alloc(64),
+  ]);
+  const v1 = {method:"simulateTransaction", params:[wire.toString("base64"),{encoding:"base64"}]};
+  const first = review(swaps());
+  const mixed = review([...swaps(all),v1], first);
+  const result = parseEvidenceLocator(mixed);
+  assert.equal(result.contention?.new_conflicts,45);
+  assert.equal(result.contention.matched_transactions,10);
+  assert.equal(result.verify,"passed");
+  assert.match(mixed,/45 of 45 matched/);
+  assert.match(mixed,/1 of 11 successful transactions.*v1/);
+  assert.match(mixed,/Unchecked requests.*#11 \(v1\)/);
+  const gaps = review([v1, swap(0), {...v1,params:[]}, v1],first);
+  assert.match(gaps,/Unchecked requests.*#1 \(v1\), #3 \(unreadable\), #4 \(v1\)/);
+  assert.doesNotMatch(gaps,new RegExp(wire.toString("hex").slice(0,24)));
+  assert.ok(!gaps.includes(v1.params[0]));
+  const restored = review([...swaps(),v1],mixed);
+  assert.equal(parseEvidenceLocator(restored).contention.new_conflicts,0);
+  assert.match(restored,/1 of 11 successful transactions.*v1/);
+  assert.doesNotMatch(restored,/New account conflicts/);
+  assert.doesNotMatch(review(swaps(),restored),/Account access unchecked/);
+  const only = review([v1],first);
+  assert.match(only,/Account access unchecked.*1 of 1.*v1.*No comparison/);
+  assert.equal(parseEvidenceLocator(only).contention,undefined);
+  assert.equal(parseEvidenceLocator(review(swaps(all),only)).contention.new_conflicts,45);
+  assert.doesNotMatch(review([{...v1,logs:["Program Swap invoke [1]","Program Swap failed: rejected"]}]),/Account access unchecked/);
+});
+
+test("unchecked requests past the review limit stay visible in the job log", t => {
+  const log = t.mock.method(console, "log", () => {});
+  const trace = {};
+  for (let n=1; n<=65; n++) recordLocks(trace, {version:1}, n);
+  assert.equal(trace.lockSkipped,65);
+  assert.equal(trace.unchecked.length,64);
+  assert.equal(trace.moreUnchecked,true);
+  assert.deepEqual(log.mock.calls.map(call => call.arguments), [["Draft · Unchecked request #65 (v1)"]]);
+});
+
 test("unsupported wire formats, address lookups, invalid key indices and noncanonical packets are inconclusive", () => {
   const call = swap(0);
   const bytes = Buffer.from(call.params[0],"base64");
   const packet = b => ({...call,params:[b.toString("base64"),{encoding:"base64"}]});
   for (const invalid of [
+    packet(Buffer.from([0x81])),packet(Buffer.alloc(4097,0x81)),
     {...call,params:[call.params[0]]},packet(bytes.subarray(0,-1)),packet(Buffer.concat([bytes,Buffer.alloc(1)])),
     packet(Buffer.concat([bytes.subarray(0,-1),Buffer.from([1])])),
     packet(Buffer.concat([bytes.subarray(0,-5),Buffer.from([42]),bytes.subarray(-4)])),
@@ -128,7 +172,9 @@ test("unsupported wire formats, address lookups, invalid key indices and noncano
     swap(0,{pool:12}),swap(0,{extra:[[2,128,0,0]]}),
   ]) {
     assert.equal(lockMessage(invalid),undefined);
-    assert.equal(parseEvidenceLocator(review([swap(0),swap(1),invalid],review([swap(0),swap(1)]))).contention,undefined);
+    const body = review([swap(0),swap(1),invalid],review([swap(0),swap(1)]));
+    assert.equal(parseEvidenceLocator(body).contention,undefined);
+    assert.match(body,/Account access unchecked.*1 of 3 successful transactions.*No comparison/);
   }
 });
 
@@ -145,6 +191,7 @@ test("partial, excessive, failed and unscoped evidence never establishes or repl
   assert.equal(parseEvidenceLocator(review(many.slice(0,64),full)).contention.matched_pairs,2016);
   const over = review(many,before);
   assert.equal(parseEvidenceLocator(over).contention,undefined);
+  assert.match(over,/Account conflicts unavailable.*64/);
   assert.equal(parseEvidenceLocator(review(after,over)).contention.new_conflicts,45);
   assert.equal(parseEvidenceLocator(over).verify,"passed");
 });

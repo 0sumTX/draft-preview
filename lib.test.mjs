@@ -3322,12 +3322,13 @@ test("Surfpool uses the repo's local port, rejects mismatches and stops before t
     '  let raw = ""; for await (const chunk of req) raw += chunk;',
     '  const {method, params} = JSON.parse(raw); let result = "ok";',
     '  const target = "Program ' + LEASE.program_id + ' ";',
-    '  if (method === "simulateTransaction") result = {value:{unitsConsumed:9999,logs:[',
+    '  if (method === "simulateTransaction") result = {value:{err:null,unitsConsumed:9999,logs:[',
     '    "Program log: " + target + "invoke [1]", "Program other invoke [1]",',
     '    target + "invoke [2]", target + "consumed 118 of 200000 compute units", target + "success",',
     '    "Program other consumed 9999 of 200000 compute units", "Program other success"]}};',
     '  if (method === "sendTransaction") result = "2".repeat(88);',
-    '  if (method === "getTransaction") result = {meta:{logMessages:[',
+    '  if (method === "getTransaction" && fs.existsSync(__dirname + "/unknown")) result = {meta:{logMessages:[target+"invoke [1]",target+"success"]}};',
+    '  else if (method === "getTransaction" && params[1].maxSupportedTransactionVersion === 1) result = {meta:{err:"rejected",logMessages:[',
     '    target + "invoke [1]", target + "consumed 108 of 200000 compute units", target + "failed: custom program error: 0x1770"]}};',
     '  if (method === "surfnet_writeProgram") {',
     '    assert.equal(params[0], "' + LEASE.program_id + '");',
@@ -3385,9 +3386,18 @@ test("Surfpool uses the repo's local port, rejects mismatches and stops before t
   assert.match(reported.stdout, /118 CU.*108 CU/);
   assert.doesNotMatch(reported.stdout, /9999 CU|invocation unconfirmed/);
   assert.match(readFileSync(outputs, "utf8"), /surfpool-invocations=2\nsurfpool-max-cu=118/);
+  assert.match(reported.stdout, /Account access unchecked.*1 of 1/);
+  assert.match(reported.stdout, /Unchecked requests.*#1 \(unreadable\)/);
+  assert.match(readFileSync(outputs,"utf8"), /^surfpool-contention-skipped=1$/m);
   const [diagnosis] = readFileSync(outputs, "utf8").matchAll(/^surfpool-diagnosis=(.+)$/gm);
   assert.deepEqual(JSON.parse(diagnosis[1]), {current:{cu:118, cpis:0, cpi_cu:0, logs:0, estimated_log_cu:0}});
   assert.equal(parseEvidenceLocator(reported.stdout).verify, "passed");
+  writeFileSync(join(project,"unknown"),"");
+  const unknown = await run("verify", {...env, SURFPOOL_TEST:env.SURFPOOL_TEST+" sendTransaction simulateTransaction"});
+  assert.equal(parseEvidenceLocator(unknown.stdout).verify,"incomplete");
+  assert.match(unknown.stdout,/Unchecked requests.*#1 \(status unavailable\), #2 \(unreadable\)/);
+  assert.match(unknown.stdout,/Account access unchecked.*1 of 1/);
+  rmSync(join(project,"unknown"));
   assert.deepEqual(requests, []);
   const deployed = await run("deploy", {...env, DRAFT_PROGRAM_ID:"ignored"});
   assert.match(deployed.stdout, /Test command passed/);

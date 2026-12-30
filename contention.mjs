@@ -1,14 +1,24 @@
 import { createHash } from "node:crypto";
 import { packetMessage } from "./compute.mjs";
 
-const MAX_TRANSACTIONS = 64;
+export const MAX_TRANSACTIONS = 64;
 const pairs = n => n * (n - 1) / 2;
 
 // Writable flags can reorder static keys. Resolve every program and argument back to an address
 // before matching. Keep the CU comparison stricter, including the original flags and indices.
 export function lockMessage(call) {
   const packet = packetMessage(call);
-  if (!packet) return;
+  if (!packet) {
+    // A v1 prefix rules out a duplicate legacy/v0 case. We don't decode its account access.
+    const wire = call.params?.[0];
+    if (call.params?.[1]?.encoding !== "base64" || typeof wire !== "string" || wire.length > 5464) return;
+    const bytes = Buffer.from(wire,"base64");
+    const signatures = bytes[1], accounts = bytes[41];
+    if (bytes[0] === 0x81 && signatures >= 1 && signatures <= 12 && accounts >= signatures && accounts <= 64 &&
+        bytes.length >= 42 + accounts * 32 + signatures * 64 && bytes.length <= 4096 &&
+        bytes.toString("base64") === wire) return {version:1};
+    return;
+  }
   const {message, header, hash} = packet;
   const [signed, signedReadOnly, unsignedReadOnly, count] = message.subarray(header, header + 4);
   if (signedReadOnly >= signed || unsignedReadOnly > count - signed) return;
@@ -56,12 +66,26 @@ export function lockMessage(call) {
   return {key,accounts,writes};
 }
 
-export function recordLocks(trace, sample) {
+// Only local request numbers and fixed labels may appear in the review.
+export function uncheckedRequest(trace, number, reason) {
+  const gaps = trace.unchecked ??= [];
+  if (gaps.length < MAX_TRANSACTIONS) gaps.push({number,reason});
+  else {
+    trace.moreUnchecked = true;
+    console.log(`Draft · Unchecked request #${number} (${reason})`);
+  }
+}
+
+export function recordLocks(trace, sample, number) {
   trace.lockCount = (trace.lockCount ?? 0) + 1;
-  if (!sample || trace.lockCount > MAX_TRANSACTIONS) {
-    trace.locksIncomplete = true;
+  if (!sample || sample.version === 1) {
+    uncheckedRequest(trace, number ?? trace.lockCount, sample ? "v1" : "unreadable");
+    trace.lockSkipped = (trace.lockSkipped ?? 0) + 1;
+    if (!sample) trace.locksIncomplete = true;
+    else trace.v1Locks = (trace.v1Locks ?? 0) + 1;
     return;
   }
+  if (trace.lockCount > MAX_TRANSACTIONS) return;
   const locks = trace.locks ??= new Map();
   locks.set(sample.key, locks.has(sample.key) ? null : sample);
 }
@@ -107,7 +131,7 @@ function sharedWrite(a,b) {
 export function compareLocks(trace, previous, eligible, commit) {
   const unchanged = {baseline:previous};
   if (!trace?.locks || !trace.commandOk || !trace.rechecked || trace.partial || trace.locksIncomplete ||
-      trace.overflow || (!previous && !eligible)) return unchanged;
+      trace.lockCount > MAX_TRANSACTIONS || trace.overflow || (!previous && !eligible)) return unchanged;
   const keys = previous?.keys ?? [...trace.locks.keys()].filter(key => trace.locks.get(key)).sort();
   const cases = keys.map(key => trace.locks.get(key));
   const matched = cases.filter(Boolean).length;

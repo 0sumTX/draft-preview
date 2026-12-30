@@ -89,6 +89,21 @@ function option(obj,name) {
   }
 }
 
+// Builders also use maxSupportedTransactionVersion. Only attribute a limit to
+// an RPC read when its method and the options argument are both visible.
+const readMethods = new Set(["getBlock","getParsedBlock","getTransaction","getTransactions","getParsedTransaction","getParsedTransactions"]);
+const rpcDispatch = new Set(["rpc","rpcCall","rpcRequest","_rpcRequest","request","read"]);
+function readOptions(n) {
+  if (n.type === "ObjectExpression") {
+    if (readMethods.has(unwrap(option(n,"method")?.value)?.value)) return option(n,"params")?.value;
+    return;
+  }
+  const fn = unwrap(n.callee);
+  const name = isMember(fn) ? member(fn) : fn.name;
+  if (readMethods.has(name) || (rpcDispatch.has(name) && readMethods.has(unwrap(n.arguments[0])?.value)))
+    return n.arguments[1];
+}
+
 function called(n,scope,name,modules,depth=0) {
   if (n.type === "Identifier") {
     const b = scope[n.name];
@@ -192,16 +207,31 @@ export function inspectJS(file,source,add,startLine=0) {
   function report(n,group,text) {
     if (text) add(group,file + ":" + n.loc.start.line + " · " + text + suffix);
   }
+  const seen = new Set();
+  function reader(expr,scope,depth=0) {
+    const arg = unwrap(expr);
+    if (!arg || depth > 8) return;
+    if (arg.type === "Identifier") {
+      const b = scope[arg.name];
+      if (b?.init && b.init.end <= arg.start) reader(b.init,b.scope,depth+1);
+      return;
+    }
+    if (arg.type === "ArrayExpression") return reader(arg.elements[1],scope,depth+1);
+    const p = option(arg,"maxSupportedTransactionVersion");
+    if (!p || seen.has(p)) return;
+    seen.add(p);
+    const cap = number(p.value,scope);
+    if (cap === 0 || cap === 1) report(p,"v"+cap+"Readers","RPC limit v"+cap+" (maxSupportedTransactionVersion)");
+  }
   for (const [n,scope] of checks) {
-    if (n.type === "ObjectExpression") {
-      const p = option(n,"maxSupportedTransactionVersion");
-      const cap = number(p?.value,scope);
-      if (cap === 0 || cap === 1) report(p,"v"+cap+"Readers","RPC limit v"+cap+" (maxSupportedTransactionVersion)");
-    } else if (n.type === "VariableDeclarator" || n.type === "AssignmentExpression") {
+    if (n.type === "VariableDeclarator" || n.type === "AssignmentExpression") {
       const id = n.id || n.left;
       const name = isMember(id) ? member(id) : id.name;
       if (typeof name === "string" && (!n.operator || n.operator === "="))
         report(n,"rent",rent(name,n.init || n.right,scope));
-    } else report(n,"v0Builders",builder(n,scope));
+    } else {
+      reader(readOptions(n),scope);
+      if (n.type !== "ObjectExpression") report(n,"v0Builders",builder(n,scope));
+    }
   }
 }

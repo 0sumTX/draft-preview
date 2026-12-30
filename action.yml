@@ -177,6 +177,9 @@ outputs:
   surfpool-contention:
     description: "JSON comparing account conflicts among matched transaction pairs on this PR. Empty when unavailable. Advisory only."
     value: ${{ steps.deploy.outputs.surfpool-contention || steps.verify.outputs.surfpool-contention }}
+  surfpool-contention-skipped:
+    description: "Observed successful transactions whose account access Draft could not decode. Empty when Surfpool did not run."
+    value: ${{ steps.deploy.outputs.surfpool-contention-skipped || steps.verify.outputs.surfpool-contention-skipped }}
   expires-at:
     description: "ISO-8601 lease expiry timestamp."
     value: ${{ steps.deploy.outputs.expires-at || steps.extend.outputs.expires-at || steps.prepare.outputs.expires-at }}

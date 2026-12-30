@@ -30,6 +30,9 @@ on:
       surfpool-contention:
         description: "Account conflicts among matched transaction pairs on this PR, as JSON. Empty when unavailable."
         value: ${{ jobs.preview.outputs.surfpool-contention }}
+      surfpool-contention-skipped:
+        description: "Observed successful transactions whose account access Draft could not decode."
+        value: ${{ jobs.preview.outputs.surfpool-contention-skipped }}
 
 jobs:
   preview:
@@ -46,6 +49,7 @@ jobs:
       surfpool-max-cu: ${{ steps.draft.outputs.surfpool-max-cu }}
       surfpool-diagnosis: ${{ steps.draft.outputs.surfpool-diagnosis }}
       surfpool-contention: ${{ steps.draft.outputs.surfpool-contention }}
+      surfpool-contention-skipped: ${{ steps.draft.outputs.surfpool-contention-skipped }}
     timeout-minutes: 25
     concurrency:
       group: draft-preview-${{ github.event.pull_request.number }}
@@ -75,7 +79,7 @@ jobs:
         with:
           fetch-depth: 2
           persist-credentials: false
-      - uses: 0sumTX/draft-preview@v1.14.1
+      - uses: 0sumTX/draft-preview@v1.14.2
         id: draft
         with:
           working-directory: ${{ inputs.working-directory }}

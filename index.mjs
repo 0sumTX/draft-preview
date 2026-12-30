@@ -224,6 +224,7 @@ async function publishSummaryAndComment(reportObj) {
   if (trace) setOutputs({
     "surfpool-diagnosis": review.diagnosis ? JSON.stringify(review.diagnosis) : "",
     "surfpool-contention": review.contention ? JSON.stringify(review.contention) : "",
+    "surfpool-contention-skipped": trace.lockSkipped ?? 0,
   });
   if (reportObj.kind !== "closed") setOutputs({ "coverage-warning": review.coverageWarning });
   if (review.coverageWarning) console.log("::warning::Draft flagged a test coverage change. Review the evidence in the job summary.");

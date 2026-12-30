@@ -6,7 +6,7 @@ import { containsLiteSvmCase, liteBinaryMatchesCandidate, MAX_OPEN_FINDINGS, rev
 import { cleanCode, cleanText, computeChange, escapeMd, hasConflictingEvidence, isLiteSvmBlocking, reconcileVerification } from "./report.mjs";
 import { compareCoverage, MAX_OUTCOMES, parseCoverage } from "./coverage.mjs";
 import { diagnose, readBaseline, readDiagnosis } from "./compute.mjs";
-import { compareLocks, readContention, readLockBaseline } from "./contention.mjs";
+import { MAX_TRANSACTIONS, compareLocks, readContention, readLockBaseline } from "./contention.mjs";
 
 export const COMMENT_MARKER = "<!-- 0tx-draft-preview -->";
 const BASE58_RE = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
@@ -1409,7 +1409,7 @@ function buildDetails(report, review, extraActions) {
 }
 
 function appendWarnings(out, report, review) {
-  const { missing, carried, contention } = review;
+  const { missing, carried, contention, trace } = review;
   if (report.historyUnavailable) {
     const current = review.currentChecksPassed ? "Current checks passed. " : "";
     out.push("", `> **PR history unavailable.** ${current}Draft could not check for unresolved findings. Rerun when the PR history is available.`);
@@ -1421,6 +1421,21 @@ function appendWarnings(out, report, review) {
     const where = example ? ` (instruction ${example.instruction}, account ${example.account})` : "";
     out.push("", `> ⚠️ **New account conflicts** · ${fmtInt(added)} of ${fmtInt(total)} ${pairs} gained a conflict.`,
       `> A transaction now requests write access to a shared account${where}. Check whether this write access is needed.`);
+  }
+  if (trace?.lockSkipped) {
+    const v1 = trace.v1Locks ? ` (${fmtInt(trace.v1Locks)} with a v1 prefix)` : "";
+    const scope = contention ? "Counts cover matched pairs only." : "No comparison available.";
+    const noun = trace.lockCount === 1 ? "transaction" : "transactions";
+    out.push("", `> ⚠️ **Account access unchecked** · ${fmtInt(trace.lockSkipped)} of ${fmtInt(trace.lockCount)} successful ${noun}${v1}. ${scope}`);
+  }
+  if (trace?.lockCount > MAX_TRANSACTIONS) {
+    out.push("", `> **Account conflicts unavailable** · More than ${MAX_TRANSACTIONS} successful transactions. Rerun a smaller batch.`);
+  }
+  if (trace?.unchecked?.length) {
+    const gaps = trace.unchecked.toSorted((a,b) => a.number - b.number)
+      .map(({number,reason}) => `#${number} (${reason})`);
+    const more = trace.moreUnchecked ? " See the job log for additional requests." : "";
+    out.push(`> **Unchecked requests** · ${gaps.join(", ")}. Numbered in send and simulation request order.${more}`);
   }
   if (missing.length) {
     const names = missing.slice(0, 5).map(path => {

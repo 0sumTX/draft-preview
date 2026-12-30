@@ -89,8 +89,17 @@ const stats = {
   expected: projects.reduce((n, p) => n + p.expected, 0), checked: projects.reduce((n, p) => n + p.checked, 0),
   pins: projects.filter(p => p.pin).length, differences: changed.length, sharedWorkflowsMatched: shared.matched,
 };
-const modules = readdirSync(dirname(cli)).filter(f => f.endsWith(".mjs") && !f.endsWith(".test.mjs")).sort();
-const scanner = Object.fromEntries(modules.map(f => [f, createHash("sha256").update(readFileSync(join(dirname(cli), f))).digest("hex")]));
+const rootDir = dirname(cli);
+const modules = readdirSync(rootDir);
+for (const dir of ["src", "vendor"]) {
+  const path = join(rootDir, dir);
+  if (existsSync(path)) modules.push(...readdirSync(path, { recursive: true }).map(f => dir + "/" + f));
+}
+const scanner = {};
+for (const file of modules.sort()) {
+  if (!file.endsWith(".mjs") || file.endsWith(".test.mjs")) continue;
+  scanner[file] = createHash("sha256").update(readFileSync(join(rootDir, file))).digest("hex");
+}
 mkdirSync(out);
 writeFileSync(join(out, "report.json"), JSON.stringify({ commit, command, scanner, stats, shared, projects, programs }, null, 2) + "\n");
 writeFileSync(join(out, "programs.csv"), csv.map(row => row.map(v => '"' + String(v).replaceAll('"', '""') + '"').join(",")).join("\n") + "\n");

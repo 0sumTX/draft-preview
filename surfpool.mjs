@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { MAX_OUTCOMES } from "./coverage.mjs";
 import { messageKey, recordCompute } from "./compute.mjs";
-import { lockMessage, recordLocks } from "./contention.mjs";
+import { MAX_TRANSACTIONS, lockMessage, recordLocks, uncheckedRequest } from "./contention.mjs";
 
 // Only borrow the project's local RPC port. Never execute its Runbooks or load its signers.
 export function localPort(workDir) {
@@ -30,7 +30,7 @@ export function localPort(workDir) {
 }
 
 // Match runtime frames for this program, including CPI. Program log text and transaction totals are not per-call CU.
-export function observeLogs(trace, programId, logs, message, locks) {
+export function observeLogs(trace, programId, logs, message, locks, number) {
   if (!Array.isArray(logs)) { trace.partial = true; return; }
   const stack = [];
   let succeeded = false, rejected = false;
@@ -89,7 +89,19 @@ export function observeLogs(trace, programId, logs, message, locks) {
   }
   if (stack.length) trace.partial = true;
   // A successful frame can precede a failed instruction. Count only whole successful transactions, once.
-  if (succeeded && !rejected && locks !== undefined) recordLocks(trace, locks);
+  if (succeeded && !rejected && locks !== undefined) recordLocks(trace, locks, number);
+}
+
+function unconfirmed(trace, number, reason) {
+  trace.partial = true;
+  uncheckedRequest(trace, number, reason);
+}
+
+function observeResult(trace, programId, result, logs, {key, locks, number}) {
+  if (result?.err === undefined || !Array.isArray(logs)) {
+    unconfirmed(trace, number, result?.err === undefined ? "status unavailable" : "logs unavailable");
+  }
+  observeLogs(trace, programId, logs, key, result?.err === null ? locks ?? null : undefined, number);
 }
 
 // Observe bounded copies while streaming the full RPC exchange unchanged.
@@ -109,14 +121,22 @@ function readJson(stream, limit, trace, accept) {
 
 // Simulations never enter transaction history. Inspect the local RPC response, never test stdout.
 function observeRpc(port, programId, trace, sent) {
+  let number = 0;
   return createServer((req, res) => {
     if (!trace.running) return res.writeHead(503).end();
     const methods = new Map();
     if (req.method === "POST") readJson(req, 256 * 1024, trace, calls => {
       for (const call of calls) {
         if (call?.method === "simulateTransaction" || call?.method === "sendTransaction") {
-          const evidence = methods.has(call.id) ? {} : {key:messageKey(call), locks:lockMessage(call)};
-          methods.set(call.id, {method:call.method, ...evidence});
+          // Confirmations can arrive out of order. Assign positions before forwarding.
+          if (methods.has(call.id)) {
+            const prior = methods.get(call.id);
+            if (prior) unconfirmed(trace, prior.number, "duplicate RPC id");
+            unconfirmed(trace, ++number, "duplicate RPC id");
+            methods.set(call.id, null);
+          } else {
+            methods.set(call.id, {method:call.method, number:++number, key:messageKey(call), locks:lockMessage(call)});
+          }
         }
       }
     });
@@ -124,19 +144,20 @@ function observeRpc(port, programId, trace, sent) {
       headers: { "content-type": "application/json" } }, reply => {
       if (methods.size) readJson(reply, 2 * 1024 * 1024, trace, responses => {
         for (const r of responses) {
-          const {method, key, locks} = methods.get(r?.id) ?? {};
-          if (method === "simulateTransaction") {
+          const entry = methods.get(r?.id);
+          if (!entry) continue;
+          methods.delete(r.id);
+          if (entry.method === "simulateTransaction") {
             const value = r?.result?.value;
-            observeLogs(trace, programId, value?.logs, key, value?.err === null ? locks ?? null : undefined);
-          }
-          if (method === "sendTransaction") {
-            if (r?.error?.code === -32002) observeLogs(trace, programId, r.error.data?.logs);
-            else if (typeof r?.result === "string") {
-              if (sent.size < 64) sent.set(r.result, {key, locks:sent.has(r.result) ? null : locks});
-              else trace.partial = true;
-            }
-          }
+            observeResult(trace, programId, value, value?.logs, entry);
+          } else if (r?.error?.code === -32002) {
+            observeResult(trace, programId, {err:r.error}, r.error.data?.logs, entry);
+          } else if (typeof r?.result !== "string") unconfirmed(trace, entry.number, "send unavailable");
+          else if (sent.has(r.result)) unconfirmed(trace, entry.number, "duplicate submission");
+          else if (sent.size >= MAX_TRANSACTIONS) unconfirmed(trace, entry.number, "history limit");
+          else sent.set(r.result, entry);
         }
+        for (const entry of methods.values()) if (entry) unconfirmed(trace, entry.number, "response unavailable");
       });
       reply.on("error", () => res.destroy());
       res.writeHead(reply.statusCode, reply.headers);
@@ -209,9 +230,9 @@ export async function withSurfpool({ bin, workDir, programId, binary }, run) {
     trace.running = true;
     const exit = await run("http://127.0.0.1:" + port, trace);
     trace.running = false;
-    await Promise.all([...sent].map(async ([signature, {key, locks}]) => {
-      const tx = await rpc("getTransaction", [signature, {commitment: "confirmed", maxSupportedTransactionVersion: 0}]).catch(() => null);
-      observeLogs(trace, programId, tx?.meta?.logMessages, key, tx?.meta?.err === null ? locks ?? null : undefined);
+    await Promise.all([...sent].map(async ([signature, entry]) => {
+      const tx = await rpc("getTransaction", [signature, {commitment: "confirmed", maxSupportedTransactionVersion: 1}]).catch(() => null);
+      observeResult(trace, programId, tx?.meta, tx?.meta?.logMessages, entry);
     }));
     if (exit === 0) {
       await checkBytes();
