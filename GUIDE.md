@@ -18,7 +18,7 @@ Run `npx @0tx/cli --version` or `npx @0tx/cli -v` to see the installed version. 
 
 **Read the status beside each SIMD.** ● Live means the change was active on both mainnet and devnet at the snapshot date. ◐ shows how many rollout steps were active. ○ marks an inactive change, a proposal or work in development. The label applies to the named change. For example, ○ Not live beside `ExtendProgram` removal means the removal was inactive.
 
-The Dec 29, 2026 PT snapshot uses finalized mainnet slot `487594722` and devnet slot `538568420` for v1 transactions, all five rent steps and `ExtendProgram` removal. The proposal and development labels follow the Solana Foundation pages below. A proposed change may never activate. Confirm your target cluster before changing a release.
+The Dec 30, 2026 PT snapshot uses finalized mainnet slot `487856154` and devnet slot `538804453` for v1 transactions, all five rent steps and `ExtendProgram` removal. The proposal and development labels follow the Solana Foundation pages below. A proposed change may never activate. Confirm your target cluster before changing a release.
 
 | What Draft found | What to do next |
 | --- | --- |
@@ -91,7 +91,7 @@ Check both the exit code and the installed bytes. A command can fail after insta
 
 **To block new regressions**, pass `--fail-on-regression` and a `--base` for each workflow. A new local regression exits 1 even if the rule is inactive or activation is unchecked. Without the flag, a failure limited to an unobserved rule can remain advisory. Failures under both rules or the observed active rule still fail. Incomplete command evidence exits 2 unless a failure takes precedence.
 
-For GitHub Actions, use `0sumTX/draft-preview@v1.14.0` and put the same flags in the `runtime` command in `verify-cmd`.
+For GitHub Actions, use `0sumTX/draft-preview@v1.14.1` and put the same flags in the `runtime` command in `verify-cmd`.
 
 ## Install the workflow
 
@@ -290,7 +290,7 @@ If you require positive evidence in CI, check that the Action output `verify-sta
 **PR review.** Use a trusted same-repo job after checkout with Agave already on `PATH`. The existing [report contract](#structured-report-contract-0txdraftreportv1) puts the result in the Draft review. Use a fresh report filename inside the workspace. Use `comment: false` for a job summary only. The standalone CLI also writes a GitHub step summary when no report path is set.
 
 ```yaml
-- uses: 0sumTX/draft-preview@v1.14.0
+- uses: 0sumTX/draft-preview@v1.14.1
   with:
     mode: verify
     so-path: larger.so

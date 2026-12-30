@@ -7,7 +7,7 @@ import { inspectJS, sampleLabel } from "./compat-js.mjs";
 import { compareCommands, comparisonLabels, installCell } from "./runtime-review.mjs";
 
 const demoUrl = "https://github.com/0sumTX/draft-preview/actions/runs/52610443317";
-const guide = "https://github.com/0sumTX/draft-preview/blob/v1.14.0/GUIDE.md#rehearse-a-solana-rule-change";
+const guide = "https://github.com/0sumTX/draft-preview/blob/v1.14.1/GUIDE.md#rehearse-a-solana-rule-change";
 const check = "npx @0tx/cli preflight";
 const demoHelp = "See the same upgrade on two CLIs · Recorded demo\n  " + check + " --demo";
 
@@ -201,7 +201,7 @@ export function compat(args) {
   const growth = failedPins.concat(results.deploy,results.commands,otherPins);
   // Offline status as of the release review. Runtime rehearsals use their own observations.
   if (growth.length || results.v0Readers.length || results.rent.length || results.v0Builders.length || results.v1Readers.length)
-    output.push("Mainnet + devnet snapshot · Dec 29, 2026 PT");
+    output.push("Mainnet + devnet snapshot · Dec 30, 2026 PT");
   section("ExtendProgram removal · SIMD-0685 · ○ Not live",growth,
     "\n" + versionCheck + " Check automatic resizing.\nRehearse a larger build with and without ExtendProgram.\n" + guide);
   section("v1 transactions · SIMD-0385 · ● Live",results.v0Readers,
