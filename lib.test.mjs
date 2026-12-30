@@ -1828,6 +1828,59 @@ for (const { label, behavior, compute } of [
   });
 }
 
+for (const reverse of [false, true]) {
+  test(`suite identity keeps both withdraw budgets in the sticky Action review (${reverse ? "reverse" : "forward"})`, async t => {
+    const { project, outputs, hash, run, comments, requests } = await deployFixture(t);
+    const summary = join(project, "summary.md");
+    const vault = { suite: "vault", budget_cu: 100, candidate_cu: 130 };
+    const v2 = { suite: "vault-v2", budget_cu: 80, candidate_cu: 90 };
+    const [first, second] = reverse ? [v2, vault] : [vault, v2];
+    const revisions = [];
+    for (const [i, check] of [first, second, first, second].entries()) {
+      const failed = i < 2;
+      const { suite, budget_cu, candidate_cu } = check;
+      const sha = String(i + 1).repeat(40);
+      writeFileSync(join(project, "report.json"), JSON.stringify({
+        schema: "0tx.draft.report.v1", suite, binary_sha256: hash, checks: { passed: 1 },
+        status: failed ? "failed" : "passed", behavior: { status: "matched" },
+        compute: { status: failed ? "over_budget" : "within_budget", worst_case: "withdraw",
+          budget_cu, candidate_cu: failed ? candidate_cu : budget_cu },
+        previous_finding: failed ? null : { status: "resolved", case: "withdraw" },
+      }));
+      writeFileSync(outputs, "");
+      writeFileSync(summary, "");
+      const action = run("verify", {
+        REPORT_PATH: "report.json", GITHUB_STEP_SUMMARY: summary, COMMENT: "true", GH_TOKEN: "mock-token",
+        GITHUB_SHA: sha, GITHUB_RUN_ID: String(400 + i), PR_NUMBER: "9", GITHUB_REPOSITORY: "local/review",
+      });
+      if (failed) await assert.rejects(action, { code: 1 });
+      else await action;
+      assert.equal(comments.length, 1);
+      const body = comments[0].body;
+      assert.equal(readFileSync(summary, "utf8").trim(), body.trim());
+      const saved = parseEvidenceLocator(body);
+      assert.equal(saved.runs, i + 1);
+      assert.equal(saved.commit, sha.slice(0, 12));
+      const out = readFileSync(outputs, "utf8");
+      assert.match(out, new RegExp("^verify-status=" + saved.verify + "$", "m"));
+      assert.match(out, new RegExp("^status=" + (saved.verify === "passed" ? "verified" : saved.verify) + "$", "m"));
+      revisions.push({ body, saved });
+    }
+    assert.deepEqual(requests, []);
+    assert.deepEqual(revisions.map(r => r.saved.verify), ["failed", "failed", "incomplete", "passed"]);
+    const finding = ({ suite, budget_cu }, n) => ({ source: "report", kind: "compute", case: "withdraw",
+      suite, budget_cu, total: 1, commit: String(n).repeat(12) });
+    const a = finding(first, 1), b = finding(second, 2);
+    assert.deepEqual(revisions.map(({ saved }) => [saved.open_finding, ...saved.other_open_findings].filter(Boolean)),
+      [[a], [a, b], [b], []]);
+    assert.doesNotMatch(revisions[1].body, /Previously reported finding/);
+    assert.doesNotMatch(revisions[2].body, /Fixed ·|is now resolved/);
+    assert.match(revisions[2].body, /prior finding unresolved/);
+    assert.ok(revisions[2].body.split("\n").slice(2).join("\n").includes(second.suite + "/withdraw"));
+    assert.match(revisions[3].body, /^## Draft · Fixed/m);
+  });
+}
+
 test("offline verification returns skipped for a skipped report", async (t) => {
   const { run, outputs, project } = await deployFixture(t);
   writeFileSync(join(project, "rep.json"), JSON.stringify({

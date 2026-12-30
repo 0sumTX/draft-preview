@@ -644,6 +644,12 @@ function formatDifference({ case: name, expected, observed }, fallback = "") {
   return `Case \`${cleanCode(name, 80)}\`${details.length ? ": " + details.join(", ") : fallback}.`;
 }
 
+function openCaseLabel(finding, draftReport) {
+  const name = cleanCode(finding.case, 80);
+  return finding.suite && draftReport && finding.suite !== draftReport.suite
+    ? `${cleanCode(finding.suite, 80)}/${name}` : name;
+}
+
 /** Collects prioritized, execution-backed findings (P0 Blocking, P1 Review, P2 Note). */
 function collectFindings(report, { kind, draftReport, evaluation, receipt, onchain, contradiction, unresolvedFindings = [] }) {
   const items = [];
@@ -752,7 +758,7 @@ function collectFindings(report, { kind, draftReport, evaluation, receipt, oncha
     }
     add(
       "P1",
-      `Unresolved finding${fromPart}: \`${cleanCode(unresolvedFinding.case, 80)}\``,
+      `Unresolved finding${fromPart}: \`${openCaseLabel(unresolvedFinding, draftReport)}\``,
       `Not proven fixed on this revision. ${rerunHint}`,
     );
   }
@@ -1085,7 +1091,7 @@ function reviewLead(report, review) {
     }
     if (unresolvedFinding) {
       const fromPart = unresolvedFinding.commit ? ` (from \`${unresolvedFinding.commit.slice(0, 7)}\`)` : "";
-      leadParts.push(`Previous finding \`${cleanCode(unresolvedFinding.case, 80)}\`${fromPart} remains unresolved.`);
+      leadParts.push(`Previous finding \`${openCaseLabel(unresolvedFinding, draftReport)}\`${fromPart} remains unresolved.`);
     }
     if (report.failedStage !== "deploy" && report.failedStage !== "onchain_verify") {
       leadParts.push("**Devnet preview skipped.** Any existing preview belongs to an earlier commit.");
@@ -1108,7 +1114,7 @@ function reviewLead(report, review) {
               : draftReport?.previous_finding?.status === "resolved" && draftReport.previous_finding.case && draftReport.previous_finding.case !== unresolvedFinding.case
                 ? `report resolved \`${cleanCode(draftReport.previous_finding.case, 80)}\`, not \`${cleanCode(unresolvedFinding.case, 80)}\``
                 : "original failing check was not reverified against this candidate";
-      leadParts.push(`Previous finding \`${cleanCode(unresolvedFinding.case, 80)}\`${fromPart} remains unresolved (${why}).`);
+      leadParts.push(`Previous finding \`${openCaseLabel(unresolvedFinding, draftReport)}\`${fromPart} remains unresolved (${why}).`);
     }
     if (evaluation?.binaryMatch === "mismatch") {
       leadParts.push("Verification is inconclusive because the report binary SHA-256 does not match this candidate.");
@@ -1281,7 +1287,7 @@ function uncheckedEvidence(report, review) {
   if (currentStatus === "untested") uncheckedBits.push("Client behavior was not tested");
   else if (currentStatus === "skipped" && !draftReport?.checks?.skipped) uncheckedBits.push("Verification checks skipped");
   if (evaluation?.binaryMatch === "mismatch") uncheckedBits.push("Current candidate binary was not verified by the stale report");
-  if (unresolvedFinding) uncheckedBits.push(`Prior finding \`${cleanCode(unresolvedFinding.case, 80)}\` not reverified`);
+  if (unresolvedFinding) uncheckedBits.push(`Prior finding \`${openCaseLabel(unresolvedFinding, draftReport)}\` not reverified`);
   if (draftReport?.checks?.skipped > 0) uncheckedBits.push(`${fmtInt(draftReport.checks.skipped)} case${draftReport.checks.skipped === 1 ? "" : "s"} skipped`);
   if (receipt?.tests?.skipped_targets?.length) {
     uncheckedBits.push(`${receipt.tests.skipped_targets.length} feature-gated Cargo test target${receipt.tests.skipped_targets.length === 1 ? "" : "s"} skipped`);

@@ -35,7 +35,7 @@ function provesReportRepair(review, evaluation, previous) {
   const report = review.draftReport;
   if (review.verifyCmdOk === false || evaluation?.effectiveStatus !== "passed") return false;
   const claim = report.previous_finding;
-  if (claim?.status !== "resolved" || !claim.case) return false;
+  if (claim?.status !== "resolved" || !claim.case || !report.suite) return false;
   const needsHash = review.binarySha256 || report.binary_sha256 || (previous && review.previousEvidence.binary_sha256);
   if (needsHash && evaluation.binaryMatch !== "matched") return false;
   if (report.behavior && report.behavior.status !== "matched") return false;
@@ -44,7 +44,7 @@ function provesReportRepair(review, evaluation, previous) {
   if (checks && !(checks.passed > 0 && checks.passed === checks.total &&
       checks.skipped === 0 && checks.failed === 0 && checks.changed === 0)) return false;
   if (!previous) return true;
-  if (!checks || previous.case !== claim.case || (previous.suite && report.suite !== previous.suite)) return false;
+  if (!checks || !sameCase(previous, { case: claim.case, suite: report.suite })) return false;
   if (previous.kind === "behavior") return report.behavior?.status === "matched";
   if (previous.kind === "compute") {
     const compute = report.compute;
@@ -89,7 +89,8 @@ function currentFailure(review, evaluation, commit, prior, budget) {
   }
   if (claim?.status === "still_failing" && claim.case) {
     if (budget?.case === claim.case) return budget;
-    return prior.find(item => item.case === claim.case) ?? { ...finding("behavior", claim.case), commit: claim.commit ?? commit };
+    const claimed = finding("behavior", claim.case);
+    return prior.find(item => sameCase(item, claimed)) ?? { ...claimed, commit: claim.commit ?? commit };
   }
   if (budget) return budget;
   if (evaluation?.effectiveStatus === "failed") {
@@ -109,9 +110,16 @@ function currentFailure(review, evaluation, commit, prior, budget) {
   }
 }
 
+// Older history may omit the source or suite. An absent suite is never a wildcard.
+function sameCase(a, b) {
+  const source = a.source ?? "report";
+  if (source !== (b.source ?? "report") || a.case !== b.case) return false;
+  return source !== "report" || (a.suite ?? null) === (b.suite ?? null);
+}
+
 // A single case can independently fail its behavior check and its compute limit.
 function sameFinding(a, b) {
-  return a.case === b.case && (a.kind === "compute") === (b.kind === "compute");
+  return sameCase(a, b) && (a.kind === "compute") === (b.kind === "compute");
 }
 
 export function reviewHistory(review, evaluation, verifyState, commit) {

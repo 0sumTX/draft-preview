@@ -113,6 +113,81 @@ test("unchecked differences show the case and observations without trusting the 
 
 const computeFinding = { ...openFinding, kind: "compute", budget_cu: 100 };
 
+test("suite identity scopes still_failing and repeat failures to the original report", () => {
+  const claim = { status: "still_failing", case: "withdraw" };
+  const fail = (suite, previousEvidence, commitSha) => formatComment({
+    kind: "failed", failedStage: "verify", binarySha256, previousEvidence, commitSha,
+    draftReport: parse({ ...repair, suite, previous_finding: claim }),
+  });
+  const first = { runs: 1, open_finding: openFinding };
+  const second = parseEvidenceLocator(fail("vault-v2", first, "def1234"));
+  const other = { ...openFinding, suite: "vault-v2", commit: "def1234" };
+  assert.deepEqual(second.open_finding, openFinding);
+  assert.deepEqual(second.other_open_findings, [other]);
+  const again = fail("vault-v2", second, "abcd123");
+  assert.match(again, /Previously reported finding .*def1234.* remains/);
+  const repeat = parseEvidenceLocator(again);
+  assert.deepEqual(repeat.other_open_findings, [other]);
+  const body = formatComment({ kind: "verify", binarySha256, previousEvidence: repeat, draftReport: parse(repair) });
+  assert.equal(parseEvidenceLocator(body).verify, "incomplete");
+  assert.deepEqual(parseEvidenceLocator(body).open_finding, other);
+});
+
+test("suite identity keeps unnamed evidence separate from named failures", () => {
+  const legacy = { ...computeFinding, suite: null };
+  const draftReport = parse({ ...repair, previous_finding: null,
+    compute: { status: "over_budget", worst_case: "withdraw", budget_cu: 80, candidate_cu: 90 } });
+  const saved = parseEvidenceLocator(formatComment({ kind: "failed", failedStage: "verify",
+    binarySha256, draftReport, commitSha: "def1234", previousEvidence: { runs: 1, open_finding: legacy } }));
+  assert.deepEqual(saved.open_finding, legacy);
+  assert.deepEqual(saved.other_open_findings, [{ ...computeFinding, budget_cu: 80, commit: "def1234" }]);
+  const retry = parse({ ...repair, compute: { status: "within_budget", candidate_cu: 80, budget_cu: 80 } });
+  const after = parseEvidenceLocator(formatComment({ kind: "verify", binarySha256, draftReport: retry, previousEvidence: saved }));
+  assert.equal(after.verify, "incomplete");
+  assert.deepEqual(after.open_finding, legacy);
+  assert.deepEqual(after.other_open_findings, []);
+});
+
+test("suite identity requires named evidence on both sides of a historical repair", () => {
+  const unnamed = parse({ ...repair, suite: null });
+  assert.doesNotMatch(formatComment({ kind: "verify", binarySha256, draftReport: unnamed }), /Fixed ·|is now resolved/);
+  for (const [savedSuite, suite] of [[undefined, "vault"], ["vault", undefined], [null, null], [null, "  "]]) {
+    const prior = { ...computeFinding, suite: savedSuite };
+    const previousEvidence = parseEvidenceLocator(`<!-- draft-evidence-v1 ${JSON.stringify({ open_finding: prior })} -->`);
+    const draftReport = parse({ ...repair, suite, compute: { status: "within_budget", candidate_cu: 95, budget_cu: 100 } });
+    const body = formatComment({ kind: "verify", binarySha256, draftReport, previousEvidence });
+    const saved = parseEvidenceLocator(body);
+    assert.equal(saved.verify, "incomplete");
+    assert.deepEqual(saved.open_finding, previousEvidence.open_finding);
+    assert.doesNotMatch(body, /Fixed ·|is now resolved/);
+  }
+});
+
+test("suite identity preserves behavior, compute and LiteSVM findings with the same case", () => {
+  const lite = { case: "withdraw", source: "litesvm", commit: "bbc1234", suite: null, kind: null, total: null };
+  const other = { ...computeFinding, suite: "vault-v2", budget_cu: 80, commit: "ccc1234" };
+  const prior = { runs: 2, open_finding: openFinding, other_open_findings: [computeFinding, other, lite] };
+  const run = (previousEvidence, raw, testReceipt) => parseEvidenceLocator(formatComment({
+    kind: "verify", binarySha256, previousEvidence, draftReport: raw && parse(raw), testReceipt,
+  }));
+  const behaviorFixed = run(prior, repair);
+  assert.deepEqual(behaviorFixed.open_finding, computeFinding);
+  assert.deepEqual(behaviorFixed.other_open_findings, [other, lite]);
+  const computeFixed = run(behaviorFixed, { ...repair, compute: { status: "within_budget", candidate_cu: 100, budget_cu: 100 } });
+  assert.deepEqual(computeFixed.open_finding, other);
+  assert.deepEqual(computeFixed.other_open_findings, [lite]);
+  const liteFixed = run(computeFixed, null, {
+    has_baseline: true, summary: { status: "clean", fixed_count: 1 },
+    binary_check: { status: "loaded_and_invoked", expected_sha256: binarySha256 },
+    fixed: [{ test: "withdraw" }],
+  });
+  assert.deepEqual(liteFixed.open_finding, other);
+  assert.deepEqual(liteFixed.other_open_findings, []);
+  const fixed = run(liteFixed, { ...repair, suite: "vault-v2", compute: { status: "within_budget", candidate_cu: 80, budget_cu: 80 } });
+  assert.equal(fixed.verify, "passed");
+  assert.equal(fixed.open_finding, null);
+});
+
 test("an overrun marked still_failing for the same case keeps its measured limit", () => {
   const raw = { ...repair, checks: { passed: 1, total: 1 },
     previous_finding: { ...repair.previous_finding, status: "still_failing" },
