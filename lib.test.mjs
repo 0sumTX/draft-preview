@@ -1427,6 +1427,43 @@ test("a zero max CU delta names its transaction without implying zero compute us
   assert.match(comment, /225,264 → 198,259 CU \(-12\.0%\) · max Δ 0 CU on `tx-42`/);
 });
 
+test("a compute heading needs measured change and matched behavior on this candidate", () => {
+  const hash = "a".repeat(64);
+  const compute = { status: "within_budget", baseline_cu: 100, candidate_cu: 110, budget_cu: 120 };
+  const render = (fields) => {
+    const parsed = parseDraftReport({
+      schema: "0tx.draft.report.v1", status: "changed", binary_sha256: hash,
+      checks: { passed: 2 }, behavior: { status: "matched" }, compute, ...fields,
+    });
+    assert.equal(parsed.ok, true);
+    return formatComment({ kind: "verify", binarySha256: hash, draftReport: parsed.report });
+  };
+  assert.match(render({}), /^## Draft · Compute changed$/m);
+  assert.match(render({ compute: { ...compute, candidate_cu: 100, max_delta_cu: 8 } }), /^## Draft · Compute changed$/m);
+  assert.match(render({ compute: { status: "improved", baseline_cu: 100, candidate_cu: 80 } }), /^## Draft · Compute changed$/m);
+  const behaviorChange = render({ behavior: { status: "changed" } });
+  assert.match(behaviorChange, /^## Draft · Behavior changed · review required$/m);
+  assert.doesNotMatch(behaviorChange, /0 cases changed/);
+  assert.match(render({ checks: { changed: 1 } }), /Conflicting behavior evidence/);
+  assert.match(render({ compute: { ...compute, status: "unchanged" } }), /Conflicting CU data/);
+  assert.match(render({ binary_sha256: "b".repeat(64) }), /Verification inconclusive · binary mismatch/);
+  assert.match(render({ status: "passed" }), /^## Draft · Verification passed$/m);
+  assert.match(render({ checks: { passed: 1, skipped: 1 } }), /^## Draft · Verification incomplete$/m);
+  for (const fields of [
+    { binary_sha256: null }, { behavior: null }, { behavior: { status: "unchecked" } },
+    { behavior: { status: "matched", first_difference: { case: "deposit" } } },
+    { checks: null }, { checks: { changed: 1 } }, { compute: null },
+    { compute: { status: "improved" } }, { compute: { status: "within_budget", candidate_cu: 10 } },
+    { compute: { ...compute, candidate_cu: 100, max_delta_cu: 0 } },
+    { compute: { ...compute, status: "unchanged" } }, { compute: { ...compute, status: "unmeasured" } },
+    { compute: { ...compute, status: "improved" } },
+  ]) {
+    const body = render(fields);
+    assert.match(body, /^## Draft · Changes need review$/m, JSON.stringify(fields));
+    assert.doesNotMatch(body, /Behavior changed|Compute changed/i);
+  }
+});
+
 test("parseExamples validates single and multi-instruction IDL targets and rejects spoofed queries", () => {
   const singleIdl = { instructions: [{ name: "read_byte" }] };
   const single = parseExamples("Try index 3 | index=3\nTry index 0 | index=0", singleIdl);
@@ -2638,6 +2675,7 @@ test("contradictory reports block once across comment, summary, outputs, exit an
     assert.match(res.out, /^verify-status=incomplete$/m);
     for (const text of [res.body, res.summary]) {
       assert.match(text, /Verification incomplete/);
+      assert.match(text, /Deployment skipped \(verification incomplete\)/);
       assert.match(text, /Restore fixture\.json and rerun/);
       assert.doesNotMatch(text, /passing report|contradict|Verification passed/i);
     }
@@ -2726,6 +2764,25 @@ test("contradictory reports block once across comment, summary, outputs, exit an
   assert.match(nightly.out, /^status=changed$/m);
   assert.match(nightly.body, /## Draft · Behavior changed · review required/);
   assert.match(nightly.body, /oracle_fallback/);
+
+  // The reported CU pair fell, but one case cost more. No numeric budget was supplied.
+  for (const mode of ["verify", "deploy"]) {
+    const observation = await execMode(mode, {
+      ...good, status: "changed",
+      compute: { status: "within_budget", baseline_cu: 1200, candidate_cu: 1080, max_delta_cu: 42, budget_cu: null },
+    });
+    assert.equal(observation.exit, 0);
+    assert.match(observation.out, /^verify-status=changed$/m);
+    if (mode === "verify") assert.match(observation.out, /^status=changed$/m);
+    for (const text of [observation.body, observation.summary]) {
+      assert.match(text, mode === "verify" ? /^## Draft · Compute changed$/m : /^## Draft · Preview live · compute changed$/m);
+      assert.match(text, /Behavior matched/);
+      assert.match(text, /No budget reported/);
+      assert.match(text, /Compare compute use/);
+      assert.match(text, /1,200 → 1,080 CU \(-10\.0%\) · max Δ \+42 CU/);
+      assert.doesNotMatch(text, /behavior changed|within budget|over budget/i);
+    }
+  }
 
   // 10 findings (9 info notes followed by 1 error) MUST fail AND surface the real blocking error title in PR & summary
   const nineInfosPlusError = [

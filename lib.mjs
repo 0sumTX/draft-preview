@@ -648,10 +648,21 @@ function formatReportChecksLine(dr, ev, compact) {
   return parts.length ? `${statusWord} (${parts.join(" · ")})` : statusWord;
 }
 
+// Equal aggregate values can still hide an individual case that changed.
+function computeChange(c) {
+  if (!c) return null;
+  const paired = c.baseline_cu != null && c.candidate_cu != null;
+  const pairChanged = paired && c.baseline_cu !== c.candidate_cu;
+  if (!pairChanged && !c.max_delta_cu) return null;
+  if (c.status === "unchanged" || c.status === "unmeasured" ||
+      (c.status === "improved" && paired && c.candidate_cu > c.baseline_cu)) return "conflicting";
+  return "changed";
+}
+
 function formatComputeLine(c) {
-  const label = {
+  const label = computeChange(c) === "conflicting" ? "Conflicting CU data" : {
     improved: "Improved",
-    within_budget: "Within budget",
+    within_budget: c.budget_cu == null ? "No budget reported" : "Within budget",
     over_budget: "Over budget",
     unchanged: "Unchanged",
     unmeasured: "Unmeasured",
@@ -773,11 +784,13 @@ function collectFindings(report, { kind, dr, drEval, lite, onchain, contradictio
       const ev = [d.expected ? `expected ${escapeMd(d.expected)}` : null, d.observed ? `observed ${escapeMd(d.observed)}` : null].filter(Boolean).join(", ");
       add("P1", escapeMd(d.impact || `Behavior changed on ${d.case}`), `Case \`${cleanCode(d.case, 80)}\`${ev ? `: ${ev}` : ""}. Confirm whether this change is intentional.`);
     } else if (dr?.behavior?.status === "changed" || (dr?.checks?.changed ?? 0) > 0) {
-      const n = dr.checks?.changed ?? 1;
-      const detail = dr.behavior?.summary
+      const n = dr.checks?.changed;
+      const behaviorChanged = dr.behavior?.status === "changed";
+      const count = n ? `${fmtInt(n)} case${n === 1 ? "" : "s"} changed. ` : "";
+      const detail = behaviorChanged && dr.behavior.summary
         ? escapeMd(dr.behavior.summary)
-        : `${fmtInt(n)} case${n === 1 ? "" : "s"} changed; confirm whether this change is intentional.`;
-      add("P1", "Behavior changed", detail);
+        : count + "Confirm whether this change is intentional.";
+      add("P1", behaviorChanged ? "Behavior changed" : "Checks changed", detail);
     }
   }
   if (drEval?.binaryMatch === "mismatch") {
@@ -837,7 +850,7 @@ function collectFindings(report, { kind, dr, drEval, lite, onchain, contradictio
   return items.slice(0, 5);
 }
 
-function buildAgentGuidance(report, { kind, dr, drEval, verifyState, resolvedCase, unresolvedPrev, coverageLoss, diagnosis, contention }) {
+function buildAgentGuidance(report, { kind, dr, drEval, verifyState, computeReview, resolvedCase, unresolvedPrev, coverageLoss, diagnosis, contention }) {
   let task;
   if (kind === "closed") {
     task = "Check whether rent was recovered. Do not reopen the lease.";
@@ -861,6 +874,8 @@ function buildAgentGuidance(report, { kind, dr, drEval, verifyState, resolvedCas
     task = "Find the missing check. Show equivalent coverage or propose restoring the original test and assertions.";
   } else if (unresolvedPrev || resolvedCase || (report.testReceipt?.summary?.fixed_count > 0 && verifyState === "passed")) {
     task = "Rerun the original failing case. Verify whether this revision fixes it.";
+  } else if (computeReview) {
+    task = "Compare compute use on the same inputs. Check each transaction against its limit.";
   } else if (drEval?.effectiveStatus === "changed") {
     task = "Compare the two outcomes. Explain what changed for the user.";
   } else if (["incomplete", "skipped", "untested"].includes(verifyState)) {
@@ -1138,6 +1153,11 @@ export function formatComment(report) {
     drEval?.effectiveStatus === verifyState &&
     dr.reported_status === drEval?.effectiveStatus;
 
+  const conflictingMatch = dr?.behavior?.status === "matched" && Boolean(dr.behavior.first_difference || dr.checks?.changed);
+  const computeReview = verifyState === "changed" && canTrustReportText && drEval.binaryMatch === "matched" &&
+    !coverageLoss && !comparisonIncomplete && dr.checks?.passed > 0 && dr.behavior?.status === "matched" &&
+    !conflictingMatch && computeChange(dr.compute) === "changed";
+
   // A custom review cannot override an earlier failure or an unverified binary.
   const runtime = canTrustReportText && drEval.binaryMatch === "matched" && !lite && !trace &&
     !report.eventLayout && !coverageLoss && !resolvedCase &&
@@ -1204,7 +1224,13 @@ export function formatComment(report) {
         : "## Draft · Preview live · verification skipped";
     }
   } else if (verifyState === "changed") {
-    title = kind === "verify" ? "## Draft · Behavior changed · review required" : "## Draft · Preview live · behavior changed";
+    if (dr?.behavior?.status === "changed") {
+      title = kind === "verify" ? "## Draft · Behavior changed · review required" : "## Draft · Preview live · behavior changed";
+    } else if (computeReview) {
+      title = kind === "verify" ? "## Draft · Compute changed" : "## Draft · Preview live · compute changed";
+    } else {
+      title = kind === "verify" ? "## Draft · Changes need review" : "## Draft · Preview live · changes need review";
+    }
   } else if (unresolvedPrev) {
     title = kind === "verify"
       ? "## Draft · Verification inconclusive · prior finding unresolved"
@@ -1413,13 +1439,15 @@ export function formatComment(report) {
               ? "setup failed"
               : report.failedStage === "litesvm"
                 ? "LiteSVM blocked"
-                : "verification failed";
+                : verifyState === "incomplete" ? "verification incomplete" : "verification failed";
     changedBits.push(`Deployment skipped (${reason})`);
   }
   if (coverageLoss && dr?.behavior?.status === "matched") {
     changedBits.push("Coverage changed");
   } else if (trace && trace.calls === trace.failed && dr?.behavior?.status === "matched") {
     changedBits.push("Reported match lacks a successful call to the PR program");
+  } else if (conflictingMatch && drEval?.binaryMatch !== "mismatch" && !contradiction) {
+    changedBits.push("Conflicting behavior evidence");
   } else if (dr?.behavior && drEval?.binaryMatch !== "mismatch" && !contradiction) {
     const bLabel = { matched: "Behavior matched", changed: "Behavior changed", failed: "Behavior failed", incomplete: "Behavior incomplete", unchecked: "Behavior unchecked" }[dr.behavior.status];
     if (bLabel) changedBits.push(dr.behavior.summary && !dr.behavior.first_difference ? `${bLabel} (${escapeMd(dr.behavior.summary)})` : bLabel);
@@ -1626,7 +1654,7 @@ export function formatComment(report) {
   out.push("| Scope | Measured result |", "| --- | --- |", ...evidenceRows);
   if (compact) out.push("", ...details, "", "</details>");
 
-  out.push("", buildAgentGuidance(report, { kind, dr, drEval, verifyState, resolvedCase, unresolvedPrev, coverageLoss, diagnosis, contention }));
+  out.push("", buildAgentGuidance(report, { kind, dr, drEval, verifyState, computeReview, resolvedCase, unresolvedPrev, coverageLoss, diagnosis, contention }));
 
   if (!compact && details.length) {
     out.push("", "<details>", "<summary>Build & lease details</summary>", "", ...details, "", "</details>");
