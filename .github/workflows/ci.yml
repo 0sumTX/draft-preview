@@ -19,6 +19,10 @@ jobs:
       - uses: actions/setup-node@v6
         with:
           node-version: 24
+      - name: Check the packed CLI against QuickNode and Solana Developers
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          node scripts/release/release.mjs . "$RUNNER_TEMP/draft-release"
       - run: node --check lib.mjs && node --check index.mjs && node --check litesvm.mjs && node --check cli.mjs && node --check report.mjs && node --test *.test.mjs
       - name: Review local hints and the recorded demo before installing Agave
         run: |
