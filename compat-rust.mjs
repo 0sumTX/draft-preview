@@ -11,8 +11,9 @@ function children(node) {
 }
 
 export function inspectRust(file,source,add) {
+  // Large math modules often contain u128. Only a standalone 128 can be the byte overhead.
   if (!/\btry_compile\b|(?:rent|lamports)_?per_?byte|rent_minimum/i.test(source)
-      && !(/rent|lamports/i.test(source) && /1_?2_?8/.test(source))) return;
+      && !(/rent|lamports/i.test(source) && /\b1_?2_?8(?:_?(?:usize|u64))?\b/.test(source))) return;
   const tree = rust.parse(source);
   const text = n => source.slice(n.from,n.to);
   const name = n => text(n).replace(/^r#/,"");
@@ -60,7 +61,11 @@ export function inspectRust(file,source,add) {
   }
 
   function unwrap(n) {
-    while (n?.name === "ParenthesizedExpression") n=children(n)[1];
+    while (n) {
+      if (n.name === "ParenthesizedExpression") n=children(n)[1];
+      else if (n.name === "TypeCastExpression" && ["u64","usize"].includes(text(n.lastChild))) n=n.firstChild;
+      else break;
+    }
     return n;
   }
 
@@ -87,7 +92,6 @@ export function inspectRust(file,source,add) {
 
   function overhead(n,scope) {
     n = unwrap(n);
-    if (n.name === "TypeCastExpression" && ["u64","usize"].includes(text(n.lastChild))) n=unwrap(n.firstChild);
     if (n.name !== "BinaryExpression") return false;
     const [a,op,b]=children(n);
     return text(op)==="+" && (value(a,scope)===128 || value(b,scope)===128);

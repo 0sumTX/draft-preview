@@ -768,3 +768,13 @@ test("Rust inner test attributes and nested imports classify real call sites onl
   assert.match(stdout,/helpers\.rs:5 .*try_compile · test code/);
   assert.doesNotMatch(stdout,/helpers\.rs:6|Partial/);
 });
+
+test("Rust distinguishes an integer suffix on the byte overhead from an unrelated u128 type",t=>{
+  const {init,write,run}=fixture(t);
+  init();
+  write("wide.rs","fn cost(space: usize) { let min_rent = 6_960u64 * (128_usize + space) as u64; }");
+  write("math.rs","fn rent(current: u128) -> u128 { current * 2 }");
+  const {stdout}=run();
+  assert.match(stdout,/wide\.rs:1 · 6,960 lamports per byte/);
+  assert.doesNotMatch(stdout,/math\.rs:|Partial/);
+});
