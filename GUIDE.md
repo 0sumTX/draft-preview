@@ -527,6 +527,10 @@ Keep this privileged workflow strictly separate from build/deploy workflows. Dra
 
 By default, Draft updates one comment on each push. Separate Surfpool jobs keep separate comments so they can run in parallel without overwriting each other's history. Reviewers can see the latest result, previous findings and the number of runs.
 
+**Finding history incomplete.** A comment keeps up to five distinct open findings. If a sixth would be lost, Draft keeps the first five and records the overflow. A failure still blocks the upload. Otherwise passing checks now give `verify-status=incomplete` and can still produce a devnet preview. Resolving the saved five, increasing the check count or reopening the PR cannot prove which other checks failed.
+
+**Restoring verification requires a fresh review.** Recover every affected suite, case and original budget from trusted run logs. Rerun all affected checks on the exact candidate without skips. Confirm the expected behavior and measure each compute case against both its original and current limits. If any evidence is missing, keep the review incomplete. Once a maintainer has verified the full results, link them in a fresh PR for the same candidate and run the complete checks there. The new review can pass. The original comment keeps its warning because Draft cannot reconstruct omitted findings from a later report.
+
 | Section | What reviewers and agents see |
 | --- | --- |
 | **Top actions** | Prefilled simulation examples appear first when available. Other controls, including **Try preview**, **Verify result** and **Replay**, move into **Build & lease details** in that case. |

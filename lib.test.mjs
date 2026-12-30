@@ -1881,6 +1881,56 @@ for (const reverse of [false, true]) {
   });
 }
 
+test("finding overflow survives five repairs in Action outputs without changing uploads", async t => {
+  const { project, outputs, hash, run, comments, requests } = await deployFixture(t);
+  const summary = join(project, "summary.md");
+  let revision = 0;
+  async function push(id, failed, mode = "verify") {
+    const budget_cu = 100 + id;
+    writeFileSync(join(project, "report.json"), JSON.stringify({
+      schema: "0tx.draft.report.v1", suite: "vault-" + id, binary_sha256: hash,
+      status: failed ? "failed" : "passed", checks: { passed: 1 }, behavior: { status: "matched" },
+      compute: { worst_case: "withdraw", status: failed ? "over_budget" : "within_budget",
+        budget_cu, candidate_cu: budget_cu + Number(failed) },
+      previous_finding: failed ? null : { status: "resolved", case: "withdraw" },
+    }));
+    writeFileSync(outputs, "");
+    writeFileSync(summary, "");
+    const action = run(mode, {
+      REPORT_PATH: "report.json", GITHUB_STEP_SUMMARY: summary, COMMENT: "true", GH_TOKEN: "mock-token",
+      GITHUB_SHA: (++revision).toString(16).repeat(40), GITHUB_RUN_ID: String(600 + revision),
+      PR_NUMBER: "9", GITHUB_REPOSITORY: "local/review",
+    });
+    if (failed) await assert.rejects(action, { code: 1 });
+    else await action;
+    assert.equal(comments.length, 1);
+    const body = comments[0].body;
+    assert.equal(readFileSync(summary, "utf8").trim(), body.trim());
+    return { body, saved: parseEvidenceLocator(body), out: readFileSync(outputs, "utf8") };
+  }
+  for (let id = 1; id <= 5; id++) await push(id, true);
+  const sixth = await push(6, true, "deploy");
+  assert.equal(sixth.saved.verify, "failed");
+  assert.equal(sixth.saved.other_open_findings.length, 4);
+  assert.deepEqual(requests, []);
+  for (let id = 1; id <= 5; id++) {
+    const { body, saved, out } = await push(id, false);
+    assert.equal(saved.verify, "incomplete");
+    assert.match(out, /^verify-status=incomplete$/m);
+    assert.match(out, /^status=incomplete$/m);
+    assert.doesNotMatch(body, /Fixed ·|is now resolved/);
+  }
+  assert.equal(parseEvidenceLocator(comments[0].body).open_finding, null);
+  assert.equal(sixth.saved.finding_overflow, true);
+  assert.match(sixth.body, /Finding history incomplete/);
+  const retry = await push(6, false, "deploy");
+  assert.equal(retry.saved.finding_overflow, true);
+  assert.match(retry.body, /Finding history incomplete/);
+  assert.match(retry.out, /^verify-status=incomplete$/m);
+  assert.match(retry.out, /^status=deployed$/m);
+  assert.ok(requests.includes("PUT /"));
+});
+
 test("offline verification returns skipped for a skipped report", async (t) => {
   const { run, outputs, project } = await deployFixture(t);
   writeFileSync(join(project, "rep.json"), JSON.stringify({

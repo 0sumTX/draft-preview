@@ -1,6 +1,8 @@
 // Carry unresolved findings between revisions without relying on report headlines.
 import { isLiteSvmBlocking } from "./report.mjs";
 
+export const MAX_OPEN_FINDINGS = 5;
+
 export function liteBinaryMatchesCandidate(receipt, binarySha256) {
   if (!binarySha256) return true;
   const check = receipt?.binary_check;
@@ -124,9 +126,15 @@ function sameFinding(a, b) {
 
 export function reviewHistory(review, evaluation, verifyState, commit) {
   const history = review.previousEvidence;
+  let findingOverflow = history?.finding_overflow === true;
   const prior = [];
   for (const item of [history?.open_finding, ...(history?.other_open_findings ?? [])]) {
-    if (item?.case && !prior.some(entry => sameFinding(entry, item))) prior.push(item);
+    if (!item?.case || prior.some(entry => sameFinding(entry, item))) continue;
+    if (prior.length === MAX_OPEN_FINDINGS) {
+      findingOverflow = true;
+      break;
+    }
+    prior.push(item);
   }
 
   const budget = evaluation?.overBudget ? budgetFailure(review.draftReport, commit) : null;
@@ -135,14 +143,18 @@ export function reviewHistory(review, evaluation, verifyState, commit) {
     const persistent = prior.find(item => sameFinding(item, failure));
     const open = persistent ? [...prior] : [...prior, failure];
     if (budget && !open.some(item => sameFinding(item, budget))) open.push(budget);
-    return { open: open.slice(0, 5), unresolved: prior.filter(item => item !== persistent), persistent };
+    return {
+      open: open.slice(0, MAX_OPEN_FINDINGS), unresolved: prior.filter(item => item !== persistent), persistent,
+      findingOverflow: findingOverflow || open.length > MAX_OPEN_FINDINGS,
+    };
   }
 
   if (review.kind === "failed" || !["passed", "observations"].includes(verifyState)) {
-    return { open: prior, unresolved: prior };
+    return { open: prior, unresolved: prior, findingOverflow };
   }
   const unresolved = prior.filter(item => !provesRepair(item, review, evaluation));
-  if (unresolved.length) return { open: unresolved, unresolved };
+  // A report cannot prove repairs for identities and budgets that the comment could not retain.
+  if (findingOverflow || unresolved.length) return { open: unresolved, unresolved, findingOverflow };
 
   // Without sticky history, only an explicit report claim can name a repaired case.
   const claim = review.draftReport?.previous_finding;

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { createCipheriv, createDecipheriv, createHash, randomBytes, scryptSync } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
 import { describeEvents } from "./event-source.mjs";
-import { containsLiteSvmCase, liteBinaryMatchesCandidate, reviewHistory } from "./review-history.mjs";
+import { containsLiteSvmCase, liteBinaryMatchesCandidate, MAX_OPEN_FINDINGS, reviewHistory } from "./review-history.mjs";
 import { cleanCode, cleanText, computeChange, escapeMd, hasConflictingEvidence, isLiteSvmBlocking, reconcileVerification } from "./report.mjs";
 import { compareCoverage, MAX_OUTCOMES, parseCoverage } from "./coverage.mjs";
 import { diagnose, readBaseline, readDiagnosis } from "./compute.mjs";
@@ -437,9 +437,8 @@ export function parseEvidenceLocator(body) {
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
     const runs = Number.isInteger(parsed.runs) && parsed.runs >= 1 && parsed.runs < 10_000 ? parsed.runs : 1;
     const openFinding = parseOpenFindingEntry(parsed.open_finding);
-    const otherOpenFindings = Array.isArray(parsed.other_open_findings)
-      ? parsed.other_open_findings.slice(0, 4).map(parseOpenFindingEntry).filter(Boolean)
-      : [];
+    const others = Array.isArray(parsed.other_open_findings) ? parsed.other_open_findings : [];
+    const findingOverflow = parsed.finding_overflow === true || others.length >= MAX_OPEN_FINDINGS;
     return {
       runs,
       kind: typeof parsed.kind === "string" ? parsed.kind : null,
@@ -457,7 +456,8 @@ export function parseEvidenceLocator(body) {
       run_id: typeof parsed.run_id === "string" && /^\d+$/.test(parsed.run_id) ? parsed.run_id : null,
       attempt: typeof parsed.attempt === "string" && /^\d+$/.test(parsed.attempt) ? parsed.attempt : null,
       open_finding: openFinding,
-      other_open_findings: otherOpenFindings,
+      other_open_findings: others.slice(0, MAX_OPEN_FINDINGS - 1).map(parseOpenFindingEntry).filter(Boolean),
+      ...(findingOverflow ? { finding_overflow: true } : {}),
     };
   } catch {
     return null;
@@ -793,7 +793,7 @@ function collectFindings(report, { kind, draftReport, evaluation, receipt, oncha
   return items.slice(0, 5);
 }
 
-function buildAgentGuidance(report, { kind, draftReport, evaluation, currentStatus, computeReview, resolvedCase, unresolvedFinding, coverageLoss, diagnosis, contention }) {
+function buildAgentGuidance(report, { kind, draftReport, evaluation, currentStatus, computeReview, resolvedCase, unresolvedFinding, findingOverflow, coverageLoss, diagnosis, contention }) {
   let task;
   if (kind === "closed") {
     task = "Check whether rent was recovered. Do not reopen the lease.";
@@ -811,6 +811,8 @@ function buildAgentGuidance(report, { kind, draftReport, evaluation, currentStat
     } else {
       task = "Reproduce the failure. Explain what failed and propose a fix.";
     }
+  } else if (findingOverflow) {
+    task = "Recover every failed case and original budget from prior runs. Check the rerun evidence against this exact candidate.";
   } else if (report.removedTests?.some(t => t.focused)) {
     task = "Check which tests the focus setting skips. Explain how to run the full suite and verify coverage.";
   } else if (coverageLoss) {
@@ -851,7 +853,12 @@ function buildAgentGuidance(report, { kind, draftReport, evaluation, currentStat
   ].join("\n");
 }
 
+const FINDING_OVERFLOW_WARNING =
+  `> **Finding history incomplete.** More than ${MAX_OPEN_FINDINGS} findings were open at once. This comment could not save them all.\n` +
+  "> Recover every failed case and original budget from earlier runs. Verify them all on this candidate before starting a fresh review.";
+
 function closedComment(report, runs, runLink) {
+  const history = report.previousEvidence;
   const recovered = report.recoveredSol !== null && report.recoveredSol !== undefined && report.recoveredSol !== "";
   const title = recovered ? "## Draft · Preview closed · rent recovered" : "## Draft · Close queued · rent recovery pending";
   const lead = recovered
@@ -865,6 +872,11 @@ function closedComment(report, runs, runLink) {
       kind: "closed",
       scope: report.commentScope,
       status: recovered ? "closed" : "closing",
+      ...(history?.finding_overflow === true ? {
+        finding_overflow: true,
+        open_finding: serializeOpenFinding(history.open_finding),
+        other_open_findings: history.other_open_findings?.slice(0, MAX_OPEN_FINDINGS - 1).map(serializeOpenFinding),
+      } : {}),
       runs,
       lease_id: report.leaseId,
       program_id: report.programId,
@@ -875,6 +887,7 @@ function closedComment(report, runs, runLink) {
     "",
     lead,
     ...(actions.length ? ["", actions.join(" · ")] : []),
+    ...(history?.finding_overflow === true ? ["", FINDING_OVERFLOW_WARNING] : []),
     "",
     "| Check | Status |",
     "| --- | --- |",
@@ -911,7 +924,7 @@ function assessReview(report, prev) {
   const {baseline, missing, carried, labelsMissing} = compareCoverage(prev?.coverage, trace, kind !== "failed" && (cleanRun || noSuccess));
   const coverageLoss = Boolean(missing.length || report.removedTests?.length);
   const comparisonIncomplete = trace && (trace.partial || baseline?.overflow || labelsMissing || report.historyUnavailable);
-  const currentStatus = cleanRun && (coverageLoss || comparisonIncomplete) ? "incomplete" : verifyStatus;
+  const checkStatus = cleanRun && (coverageLoss || comparisonIncomplete) ? "incomplete" : verifyStatus;
 
   const commit12 = report.commitSha && /^[a-f0-9]{7,40}$/i.test(report.commitSha)
     ? report.commitSha.slice(0, 12).toLowerCase()
@@ -919,8 +932,9 @@ function assessReview(report, prev) {
   const sameScope = report.commentScope && prev?.commentScope === report.commentScope;
   const priorCu = sameScope ? prev.cuBaseline : undefined;
   const {baseline:cuBaseline, diagnosis} = diagnose(kind !== "failed" && cleanRun ? trace : null,
-    report.historyUnavailable ? undefined : priorCu, currentStatus === "passed", commit12);
-  const { open, unresolved, persistent, resolved, resolvedFromCommit } = reviewHistory(report, evaluation, currentStatus, commit12);
+    report.historyUnavailable ? undefined : priorCu, checkStatus === "passed", commit12);
+  const { open, unresolved, persistent, resolved, resolvedFromCommit, findingOverflow } = reviewHistory(report, evaluation, checkStatus, commit12);
+  const currentStatus = cleanRun && findingOverflow ? "incomplete" : checkStatus;
   const resolvedCase = resolved?.case;
   const unresolvedFinding = unresolved[0];
   const finalStatus =
@@ -935,6 +949,7 @@ function assessReview(report, prev) {
     Boolean(draftReport) &&
     !contradiction &&
     !hasConflictingEvidence(draftReport) &&
+    !findingOverflow &&
     !unresolvedFinding &&
     evaluation?.binaryMatch !== "mismatch" &&
     evaluation?.effectiveStatus === currentStatus &&
@@ -956,7 +971,7 @@ function assessReview(report, prev) {
   return {
     kind, draftReport, evaluation, receipt, hasVerifyCmd, commandLabel, trace, onchain, contradiction,
     currentStatus, finalStatus, canTrustReportText, computeReview, runtime, previewOnly, eventOnly,
-    open, unresolvedFindings: unresolved, persistent, resolvedCase, resolvedFromCommit, unresolvedFinding,
+    open, findingOverflow, unresolvedFindings: unresolved, persistent, resolvedCase, resolvedFromCommit, unresolvedFinding,
     commit12, baseline, missing, carried, labelsMissing, coverageLoss, comparisonIncomplete, rejectedOnly,
     cuBaseline, diagnosis, lockBaseline, contention,
   };
@@ -1382,6 +1397,7 @@ function buildDetails(report, review, extraActions) {
 
 function appendWarnings(out, report, review) {
   const { missing, carried, contention } = review;
+  if (review.findingOverflow) out.push("", FINDING_OVERFLOW_WARNING);
   if (contention?.new_conflicts) {
     const {new_conflicts:added,matched_pairs:total,example} = contention;
     const pairs = total === 1 ? "matched transaction pair" : "matched transaction pairs";
@@ -1483,6 +1499,7 @@ export function renderReview(report) {
       run_id: report.runId,
       attempt: report.runAttempt,
       open_finding: serializeOpenFinding(open[0]),
+      finding_overflow: review.findingOverflow || undefined,
       ...(nextOtherOpen.length ? { other_open_findings: nextOtherOpen } : {}),
     }),
     title,

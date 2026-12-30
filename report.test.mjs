@@ -188,6 +188,80 @@ test("suite identity preserves behavior, compute and LiteSVM findings with the s
   assert.equal(fixed.open_finding, null);
 });
 
+test("finding overflow counts distinct failures and keeps the first five budgets and commits", () => {
+  const five = Array.from({ length: 5 }, (_, i) => ({
+    ...computeFinding, suite: "vault-" + i, budget_cu: 100 + i, commit: "abc123" + i,
+  }));
+  const full = { open_finding: five[0], other_open_findings: five.slice(1) };
+  const failure = (suite, previousEvidence) => parseEvidenceLocator(formatComment({
+    kind: "failed", failedStage: "verify", binarySha256, previousEvidence, commitSha: "def1234",
+    draftReport: parse({ ...repair, suite, previous_finding: null,
+      compute: { status: "over_budget", worst_case: "withdraw", budget_cu: 150, candidate_cu: 160 } }),
+  }));
+  const duplicate = failure("vault-4", full);
+  assert.ok(!duplicate.finding_overflow);
+  const sixth = failure("vault-5", duplicate);
+  assert.deepEqual([sixth.open_finding, ...sixth.other_open_findings], five);
+  assert.equal(sixth.finding_overflow, true);
+  const closed = parseEvidenceLocator(formatComment({ kind: "closed", previousEvidence: sixth }));
+  assert.deepEqual([closed.open_finding, ...closed.other_open_findings], five);
+  assert.equal(closed.finding_overflow, true);
+  const oversized = { ...full, other_open_findings: [...five.slice(1), openFinding] };
+  const parsed = parseEvidenceLocator("<!-- draft-evidence-v1 " + JSON.stringify(oversized) + " -->");
+  assert.equal(parsed.other_open_findings.length, 4);
+  assert.equal(parsed.finding_overflow, true);
+});
+
+test("finding overflow also detects two simultaneous failures competing for the last slot", () => {
+  const prior = Array.from({ length: 4 }, (_, i) => ({ ...openFinding, suite: "old-" + i }));
+  const body = formatComment({ kind: "failed", failedStage: "verify", binarySha256,
+    previousEvidence: { open_finding: prior[0], other_open_findings: prior.slice(1) },
+    draftReport: parse({ ...conflict, previous_finding: null, behavior: { ...conflict.behavior, status: "failed" },
+      compute: { status: "over_budget", worst_case: "withdraw", budget_cu: 100, candidate_cu: 130 } }),
+  });
+  const saved = parseEvidenceLocator(body);
+  assert.equal(saved.verify, "failed");
+  assert.equal(saved.other_open_findings.length, 4);
+  assert.equal(saved.finding_overflow, true);
+  assert.match(body, /Finding history incomplete/);
+});
+
+test("finding overflow survives skipped runs, closure, clean checks and LiteSVM fixes", () => {
+  let previousEvidence = { finding_overflow: true };
+  for (const [input, status] of [
+    [{ draftReport: parse({ ...repair, status: "skipped", previous_finding: null }) }, "skipped"],
+    [{ kind: "closed", recoveredSol: "1" }, null],
+    [{ draftReport: parse({ ...repair, checks: { passed: 100 } }) }, "incomplete"],
+    [{ verifyCmdRan: true, verifyCmdOk: true }, "incomplete"],
+    [{ testReceipt: { summary: { status: "clean", fixed_count: 1 },
+      binary_check: { status: "loaded_and_invoked", expected_sha256: binarySha256 } } }, "incomplete"],
+    [{ testReceipt: { summary: { status: "observations", observation_count: 1 } } }, "incomplete"],
+  ]) {
+    const body = formatComment({ kind: "verify", binarySha256, previousEvidence, ...input });
+    previousEvidence = parseEvidenceLocator(body);
+    assert.equal(previousEvidence.verify, status);
+    assert.equal(previousEvidence.finding_overflow, true);
+    assert.doesNotMatch(body, /Fixed ·|Verification passed|Withdrawal repaired|All balances match|is now resolved/);
+    assert.match(body, /Finding history incomplete/);
+    assert.match(body, /Recover every failed case and original budget/);
+  }
+});
+
+test("finding overflow control allows five independently proven repairs with complete history", () => {
+  const five = Array.from({ length: 5 }, (_, i) => ({ ...computeFinding, suite: "vault-" + i }));
+  let previousEvidence = { open_finding: five[0], other_open_findings: five.slice(1) };
+  for (const [i, finding] of five.entries()) {
+    const body = formatComment({ kind: "verify", binarySha256, previousEvidence,
+      draftReport: parse({ ...repair, headline: null, suite: finding.suite,
+        compute: { status: "within_budget", worst_case: "withdraw", budget_cu: 100, candidate_cu: 100 } }),
+    });
+    previousEvidence = parseEvidenceLocator(body);
+    assert.ok(!previousEvidence.finding_overflow);
+    assert.equal(previousEvidence.verify, i === 4 ? "passed" : "incomplete");
+    if (i === 4) assert.match(body, /^## Draft · Fixed/m);
+  }
+});
+
 test("an overrun marked still_failing for the same case keeps its measured limit", () => {
   const raw = { ...repair, checks: { passed: 1, total: 1 },
     previous_finding: { ...repair.previous_finding, status: "still_failing" },
