@@ -93,7 +93,7 @@ Check both the exit code and the installed bytes. A command can fail after insta
 
 **To block new regressions**, pass `--fail-on-regression` and a `--base` for each workflow. A new local regression exits 1 even if the rule is inactive or activation is unchecked. Without the flag, a failure limited to an unobserved rule can remain advisory. Failures under both rules or the observed active rule still fail. Incomplete command evidence exits 2 unless a failure takes precedence.
 
-For GitHub Actions, use `0sumTX/draft-preview@v1.14.2` and put the same flags in the `runtime` command in `verify-cmd`.
+For GitHub Actions, use `0sumTX/draft-preview@v1.14.3` and put the same flags in the `runtime` command in `verify-cmd`.
 
 ## Install the workflow
 
@@ -212,7 +212,7 @@ npx @0tx/cli events programs/market/src/events.rs client/idl/market.json
 For GitHub Actions, add this step after checkout. Adjust both paths relative to `working-directory`. Use the direct Action from v1.11.0 onward. The reusable preview workflow does not accept these inputs.
 
 ```yaml
-- uses: 0sumTX/draft-preview@v1.11.0
+- uses: 0sumTX/draft-preview@v1.14.3
   with:
     mode: verify
     comment: "false"
@@ -220,7 +220,7 @@ For GitHub Actions, add this step after checkout. Adjust both paths relative to 
     reader-idl: client/idl/market.json
 ```
 
-The job summary shows the first difference, the number of reader events compared and fixed sizes when known. For a sticky PR comment, enable `comment` and grant `pull-requests: write` in a trusted job. This check keeps the files local. The summary and comment may include event and field names, types and sizes.
+The job summary shows the first difference, the number of reader events compared and fixed sizes when known. For a sticky PR comment, enable `comment` and grant `pull-requests: write` in a trusted job. In verify mode from v1.14.3, each event source and reader IDL path pair gets its own comment. Keep those paths stable to update that thread. This check keeps the files local. The summary and comment may include event and field names, types and sizes.
 
 - **Candidate.** Use one complete file of plain `#[event]` structs with built-in types, arrays, `Vec` and `Option`. For split definitions, macros, custom discriminators or referenced structs, generate a fresh Anchor IDL from the candidate and use that JSON as `event-source`. Two stale IDLs can agree.
 - **Scope.** Draft compares reader events by name, discriminator bytes and ordered Borsh fields, including nested structs. Extra program events are allowed. Fixed byte counts include the discriminator. A match covers the supplied declarations only. It cannot confirm which binary or IDL is deployed, whether a program emits an event, or how the application decodes it.
@@ -292,7 +292,7 @@ If you require positive evidence in CI, check that the Action output `verify-sta
 **PR review.** Use a trusted same-repo job after checkout with Agave already on `PATH`. The existing [report contract](#structured-report-contract-0txdraftreportv1) puts the result in the Draft review. Use a fresh report filename inside the workspace. Use `comment: false` for a job summary only. The standalone CLI also writes a GitHub step summary when no report path is set.
 
 ```yaml
-- uses: 0sumTX/draft-preview@v1.14.2
+- uses: 0sumTX/draft-preview@v1.14.3
   with:
     mode: verify
     so-path: larger.so
@@ -313,7 +313,7 @@ Draft flags these changes in the PR comment, job summary and a GitHub warning.
 
 The reusable workflow checks out both parents automatically. For a custom PR checkout use `fetch-depth: 2` on the merge commit, or fetch enough history to find the merge base when checking out the head directly. Draft reads committed files under `working-directory`. It looks for common Rust `#[test]` and `#[tokio::test]` functions and direct `it` and `test` calls with literal names in JS/TS test files. It uses the existing checksum-pinned TypeScript parser for those files. Generated tests, changed assertions and duplicate names can escape detection. Missing Git history, more than 50 relevant files, blobs over 512 KiB or a parser error can make source comparison unavailable.
 
-Runtime comparison requires [Surfpool](#run-existing-tests-on-surfpool) and a previous Draft comment on this PR for the same workflow, job, directory, binary path and mode. Draft tracks up to 64 named instruction and outcome pairs per review, plus program-wide success and rejection. Exceeding that limit across pushes keeps comparison incomplete for the rest of that review. A new PR starts fresh.
+Runtime comparison requires [Surfpool](#run-existing-tests-on-surfpool) and a previous Draft comment on this PR for the same workflow, job, directory, binary path and mode. If you also verify events, keep both input paths the same. Draft tracks up to 64 named instruction and outcome pairs per review, plus program-wide success and rejection. Exceeding that limit across pushes keeps comparison incomplete for the rest of that review. A new PR starts fresh.
 
 Draft reads Anchor-style labels from the PR program's own log frames. Without labels it can still distinguish success from rejection. If a missing label could explain a missing outcome, Draft reports an incomplete comparison. A call cannot prove which assertion exercised an instruction.
 
@@ -529,7 +529,7 @@ Keep this privileged workflow strictly separate from build/deploy workflows. Dra
 
 ## What reviewers see
 
-By default, Draft updates one comment on each push. Separate Surfpool jobs keep separate comments so they can run in parallel without overwriting each other's history. Reviewers can see the latest result, previous findings and the number of runs.
+By default, Draft updates one comment on each push. Separate Surfpool jobs keep separate comments so they can run in parallel without overwriting each other's history. In verify mode with event checks, changing the source or reader path starts fresh history, including any combined Surfpool results. The first event verification after upgrading to v1.14.3 also starts a new thread. Check the earlier comment for unresolved findings.
 
 **PR history unavailable.** When commenting is enabled on a PR, Draft checks the previous review before declaring success. An empty search is a normal first run. If the lookup times out, lacks permission, stops at the page limit or finds unreadable evidence, otherwise passing checks return `verify-status=incomplete`. Offline verification also returns `status=incomplete`. Draft leaves the original comment untouched. Restore read access or recover the original evidence and rerun. If only the comment update fails after a successful read, the job summary and outputs keep the computed verdict.
 

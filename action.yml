@@ -91,7 +91,7 @@ inputs:
     required: false
     default: "auto"
   comment:
-    description: "Post or update the cohesive PR comment for the selected mode (requires pull-requests: write)."
+    description: "Update the PR comment for this review. Event verification uses a separate comment per source and reader path pair (requires pull-requests: write)."
     required: false
     default: "true"
   github-token:

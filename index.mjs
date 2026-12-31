@@ -332,12 +332,19 @@ async function main() {
   let input = envStr("SO_PATH");
   const automatic = !input && !buildCmd && (command === "prepare" || command === "deploy");
   const ctx = runContext();
-  if (surfpoolTest || (command === "verify" && checkEventLayout)) {
+  const verifyEvents = command === "verify" && checkEventLayout;
+  if (surfpoolTest || verifyEvents) {
     // Prepare and close belong to the deploy review, including on build failures.
     const workspace = resolve(envStr("GITHUB_WORKSPACE") || ".");
     const scope = [envStr("GITHUB_WORKFLOW_REF").split("@")[0], envStr("GITHUB_JOB"),
       relative(workspace, workDir), input ? relative(workDir, resolve(workDir, input)) : "",
       command === "verify" ? "verify" : "deploy"];
+    if (verifyEvents) {
+      for (const name of ["EVENT_SOURCE", "READER_IDL"]) {
+        const path = envStr(name);
+        scope.push(path ? relative(workDir, resolve(workDir, path)) : "");
+      }
+    }
     ctx.commentScope = createHash("sha256").update(JSON.stringify(scope)).digest("hex").slice(0, 16);
   }
   const pr = readEventPayload()?.pull_request;

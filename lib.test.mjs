@@ -3455,6 +3455,34 @@ test("missing event evidence blocks offline verification with an incomplete verd
   assert.equal(requests.length, 0);
 });
 
+test("offline event checks keep each source and reader visible and update the repaired pair", async t => {
+  const { run, project, comments, requests, reservations } = await deployFixture(t);
+  const inputs = { SO_PATH: "", EVENT_SOURCE: "events.rs", READER_IDL: "client.json",
+    COMMENT: "true", GH_TOKEN: "local", GITHUB_REPOSITORY: "demo/test", PR_NUMBER: "9",
+    GITHUB_WORKFLOW_REF: "demo/test/.github/workflows/ci.yml@refs/heads/main", GITHUB_JOB: "verify" };
+  const reader = type => JSON.stringify({ events: [{ name: "Fill", fields: [{ name: "price", type }] }] });
+  writeFileSync(join(project, "events.rs"), "#[event] pub struct Fill { pub price: u32 }");
+  writeFileSync(join(project, "other.rs"), "#[event] pub struct Fill { pub price: u64 }");
+  writeFileSync(join(project, "client.json"), reader("u64"));
+  writeFileSync(join(project, "second.json"), reader("u32"));
+
+  await assert.rejects(run("verify", inputs), /Fill.price/);
+  const mismatch = comments[0].body;
+  assert.match(mismatch, /Fill.price/);
+  await run("verify", { ...inputs, READER_IDL: "second.json" });
+  await run("verify", { ...inputs, EVENT_SOURCE: "other.rs" });
+  assert.equal(comments.length, 3);
+  assert.equal(comments[0].body, mismatch);
+  const others = comments.slice(1).map(c => c.body);
+
+  writeFileSync(join(project, "client.json"), reader("u32"));
+  await run("verify", { ...inputs, READER_IDL: "./client.json", EVENT_SOURCE: "./events.rs" });
+  assert.match(comments[0].body, /event.*match/i);
+  assert.doesNotMatch(comments[0].body, /Fill.price/);
+  assert.deepEqual(comments.slice(1).map(c => c.body), others);
+  assert.equal(requests.length + reservations.length, 0);
+});
+
 test("offline event comparison consumes a fresh build, preserves command failures and stays separate from preview comments", async t => {
   const { run, project, outputs, requests, reservations, comments } = await deployFixture(t);
   const pr = { COMMENT: "true", GH_TOKEN: "local", GITHUB_REPOSITORY: "demo/test", PR_NUMBER: "9" };
