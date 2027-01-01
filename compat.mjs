@@ -108,7 +108,7 @@ function inspect(file, source, add, pins) {
   }
 }
 
-export function compat(args) {
+export function compat(args, { brief = false } = {}) {
   if (args.length === 1 && args[0] === "--demo") return demo();
   if (args.length === 1 && ["--help","-h"].includes(args[0])) return [
     "Draft by 0tx · Check a Solana release",
@@ -130,7 +130,7 @@ export function compat(args) {
   }
 
   const builds = "target/deploy";
-  const results = {deploy:[],commands:[],v0Readers:[],v1Readers:[],rent:[],v0Builders:[],builds:[],buildRisks:[]};
+  const results = {deploy:[],commands:[],v0Readers:[],v1Readers:[],rent:[],v0Builders:[],builds:[],buildRisks:[],retries:[],assertions:[]};
   const pins = new Map();
   let skipped = 0, count = 0, total = 0, risks = 0;
   try {
@@ -142,7 +142,7 @@ export function compat(args) {
   }
   const samples = {rent:[],v0Builders:[]};
   const add = (group,text,sample=false) => {
-    const list=(sample ? samples : results)[group];
+    const list=sample ? samples[group] ?? results[group] : results[group];
     if (list.length < 9) list.push(text);
     if (group !== "commands" && group !== "builds") risks++;
   };
@@ -187,14 +187,23 @@ export function compat(args) {
     (testedFailure ? failedPins : otherPins).push(locations[0] + " · CLI " + version + " pin" + where + "\n  " + hint + also);
     if (testedFailure) risks++;
   }
+  const verdict = risks ? "REVIEW" : skipped || !count ? "INCOMPLETE" : "SCANNED";
+  const title = brief ? "0tx · " + verdict : "Draft by 0tx · Local compatibility review";
+  const scope = results.builds.length || results.buildRisks.length ? "Source and ELF headers" : "Source only";
   const output = [
-    "Draft by 0tx · Local compatibility review · " + count + (count === 1 ? " file checked" : " files checked") + (skipped ? " · Partial · " + skipped + " skipped" : ""),
-    "Source and ELF headers only · No upgrade rehearsed · No live cluster check",
+    title + " · " + count + (count === 1 ? " file checked" : " files checked") + (skipped ? " · Partial · " + skipped + " skipped" : ""),
+    brief ? scope + " · No builds, tests or uploads"
+      : "Source and ELF headers only · No upgrade rehearsed · No live cluster check",
   ];
+  let more = false;
   function section(title,items,action) {
     if (!items.length) return;
-    output.push("",title, ...items.slice(0,8).map(s=>"  " + s));
-    if (items.length > 8) output.push("  Additional matches omitted. Run from a narrower subdirectory.");
+    const limit = brief ? 1 : 8;
+    output.push("",title, ...items.slice(0,limit).map(s=>"  " + s));
+    if (items.length > limit) {
+      if (brief) more = true;
+      else output.push("  Additional matches omitted. Run from a narrower subdirectory.");
+    }
     if (action) output.push(action);
   }
   const versionCheck = "Run solana --version in your release job.";
@@ -202,8 +211,16 @@ export function compat(args) {
   // Offline status as of the release review. Runtime rehearsals use their own observations.
   if (growth.length || results.v0Readers.length || results.rent.length || results.v0Builders.length || results.v1Readers.length)
     output.push("Mainnet + devnet snapshot · Dec 30, 2026 PT");
+  section("LiteSVM · Possible duplicate transaction",results.retries,
+    "Two sends have matching signing expressions. is_err() could accept AlreadyProcessed before the program runs.\n" +
+    "For a new attempt, call svm.expire_blockhash() before fetching the next blockhash and assert the intended error.");
+  section("LiteSVM · Test accepts any error",results.assertions,
+    "Replace the broad is_err() check with the specific error this test expects.");
+  if (results.retries.length || results.assertions.length)
+    output.push("Verify in the built Cargo workspace · npx @0tx/cli litesvm --strict");
   section("ExtendProgram removal · SIMD-0685 · ○ Not live",growth,
-    "\n" + versionCheck + " Check automatic resizing.\nRehearse a larger build with and without ExtendProgram.\n" + guide);
+    brief ? versionCheck + " Check automatic resizing." :
+      "\n" + versionCheck + " Check automatic resizing.\nRehearse a larger build with and without ExtendProgram.\n" + guide);
   section("v1 transactions · SIMD-0385 · ● Live",results.v0Readers,
     "A v1 transaction can land while a v0 reader gets RPC error -32015.\n" +
     "Test maxSupportedTransactionVersion: 1 with both v0 and v1 responses.");
@@ -219,10 +236,12 @@ export function compat(args) {
   section("Program headers · target/deploy",results.buildRisks.concat(results.builds));
   if (!count) output.push("", "No supported files checked. Run from your Solana project root.",
     "Draft looks for scripts, configuration, JS/TS, Rust and target/deploy/*.so.");
-  else if (!risks) {
+  else if (!risks && skipped && !brief) output.push("", "No matching risk patterns in the files checked. Coverage is incomplete.");
+  else if (!risks && !skipped) {
     output.push("", "No matching risk patterns found. Runtime compatibility remains untested.");
-    if (!growth.length) output.push("Next · " + versionCheck + " Rehearse a larger upgrade.");
+    if (!brief && !growth.length) output.push("Next · " + versionCheck + " Rehearse a larger upgrade.");
   }
-  output.push("", demoHelp);
+  if (more) output.push("", "More locations · " + check);
+  if (!brief) output.push("", demoHelp);
   return output.join("\n");
 }

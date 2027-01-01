@@ -11,8 +11,14 @@ Check your release scripts, rehearse a Solana upgrade or add a live devnet previ
 From the root of your Git repo, run the following with Node.js 20 or later.
 
 ```sh
-npx @0tx/cli preflight
+npx --yes @0tx/cli
 ```
+
+With no arguments, Draft shows the first location for each matching check in the working tree, including nested projects. Use `npx @0tx/cli preflight` to see up to eight locations per check and the recorded demo command. Use `npx @0tx/cli --help` for the command list.
+
+`REVIEW` means a pattern deserves inspection. `SCANNED` means no risk pattern matched the files checked. A partial scan reports the skipped count. `INCOMPLETE` indicates missing coverage without a finding. None of these results verifies runtime compatibility.
+
+For Rust tests, Draft looks for a locally constructed LiteSVM and a final `assert!(result.is_err())` on a direct transaction send. It checks for repeated signing expressions using the same instruction builder, payer, signers and latest blockhash lookup. Different runtime values can produce different transactions. Helpers and other assertion shapes can be missed. [Run the instrumented tests](#litesvm-execution--binary-receipts) to see the actual rejection.
 
 Run `npx @0tx/cli --version` or `npx @0tx/cli -v` to see the installed version. The download needs network access. The scan stays local. Draft reads source files and build headers without running your scripts, uploading files, connecting to a cluster or changing the checkout. Exit 0 means the scan ran. Invalid arguments or a failed Git listing return 2.
 
@@ -655,6 +661,9 @@ For deployment costs, compare `binary-bytes` (including `padding-bytes`) with `l
 ## One-command CLI (zero npm dependencies, Node >= 20)
 
 ```sh
+# Check this Git checkout without running its code
+npx --yes @0tx/cli
+
 # Deploy or upgrade in place (saves lease credential to .draft-lease.json)
 npx @0tx/cli deploy target/deploy/my_program.so --build "cargo build-sbf --tools-version v1.56 --arch v3"
 

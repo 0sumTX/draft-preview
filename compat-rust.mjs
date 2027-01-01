@@ -10,9 +10,59 @@ function children(node) {
   return out;
 }
 
+// Only follow direct bindings in one test. Matching expressions are a reason
+// to inspect a retry. A helper may still construct different bytes each time.
+function inspectRetry(fn, text, report) {
+  const block = fn.getChild("Block");
+  if (!block) return;
+  const statements = children(block).slice(1,-1);
+  const assertion = statements.pop();
+  if (assertion?.name !== "MacroInvocation") return;
+  const check = text(assertion).match(/^assert!\s*\(\s*(\w+(?:\s*\.\s*send_transaction\s*\(\s*\w+\s*\))?)\s*\.\s*is_err\s*\(\s*\)\s*[,)]/);
+  if (!check) return;
+  let call = check[1];
+  if (!call.includes(".")) {
+    const result = statements.pop();
+    const binding = result?.getChild("BoundIdentifier");
+    if (result?.name !== "LetDeclaration" || !binding || text(binding) !== call) return;
+    call = text(children(result).at(-2));
+  }
+  const send = call.match(/^(\w+)\s*\.\s*send_transaction\s*\(\s*(\w+)\s*\)$/);
+  if (!send) return;
+  const [, bank, tx] = send;
+  const values = new Map(), signed = new Map(), sent = new Set();
+  let local = false;
+  for (const stmt of statements) {
+    const id = stmt.getChild("BoundIdentifier");
+    if (stmt.name === "LetDeclaration" && id) {
+      const name = text(id), rhs = children(stmt).at(-2);
+      const value = text(rhs);
+      signed.delete(name);
+      if (name === bank) {
+        local = /^(?:litesvm::)?LiteSVM::(?:new|default)\(\)$/.test(value);
+        sent.clear();
+      }
+      if (rhs.name === "CallExpression" && text(rhs.firstChild) === "Transaction::new_signed_with_payer") {
+        const args = children(rhs.getChild("ArgList")).filter(n => !["(",")",","].includes(n.name)).map(text);
+        const ix = args[0]?.match(/^&\[(\w+)\]$/)?.[1];
+        if (args.length === 4 && ix && values.has(ix) && values.get(args[3]) === bank + ".latest_blockhash()") {
+          signed.set(name, JSON.stringify([values.get(ix),args[1],args[2]]));
+        }
+      }
+      values.set(name, value);
+    } else {
+      const previous = text(stmt).match(/^(\w+)\.send_transaction\((\w+)\)\.unwrap\(\);$/);
+      if (previous?.[1] === bank && signed.has(previous[2])) sent.add(signed.get(previous[2]));
+      else sent.clear();
+    }
+  }
+  if (local) report(assertion, sent.has(signed.get(tx)) ? "retries" : "assertions", text(fn.getChild("BoundIdentifier")), true);
+}
+
 export function inspectRust(file,source,add) {
+  const lite = source.includes("LiteSVM") && source.includes("send_transaction") && source.includes("is_err");
   // Large math modules often contain u128. Only a standalone 128 can be the byte overhead.
-  if (!/\btry_compile\b|(?:rent|lamports)_?per_?byte|rent_minimum/i.test(source)
+  if (!lite && !/\btry_compile\b|(?:rent|lamports)_?per_?byte|rent_minimum/i.test(source)
       && !(/rent|lamports/i.test(source) && /\b1_?2_?8(?:_?(?:usize|u64))?\b/.test(source))) return;
   const tree = rust.parse(source);
   const text = n => source.slice(n.from,n.to);
@@ -168,6 +218,7 @@ export function inspectRust(file,source,add) {
       if (id && n.name==="LetDeclaration") scope[name(id)]=n.getChild("mut") ? null : value(expr,scope);
     }
     for (const p of parts) walk(p,types,scope,test);
+    if (lite && test && n.name === "FunctionItem") inspectRetry(n,text,report);
   }
   walk(tree.topNode,null,null);
 }

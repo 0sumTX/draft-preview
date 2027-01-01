@@ -38,6 +38,9 @@ const LITESVM_FLAGS = `    --strict                Exit 2 on confirmed test-inte
 const USAGE = `Draft by 0tx · Solana releases and devnet previews
 https://0tx.io/draft
 
+Start in a Git checkout
+  npx @0tx/cli              Review this repo locally without building or running its code
+
 Check a release
   preflight                 Check deploys, CLI versions, RPC limits, rent and v0 builders
   preflight --demo          Compare six recorded local upgrades
@@ -164,10 +167,10 @@ async function main() {
     console.log(LITESVM_USAGE);
     return;
   }
-  if (rawArgs[0] === "preflight" || rawArgs[0] === "compat") {
+  if (!rawArgs.length || rawArgs[0] === "preflight" || rawArgs[0] === "compat") {
     try {
       const { compat } = await import("./compat.mjs");
-      console.log(compat(rawArgs.slice(1)));
+      console.log(compat(rawArgs.slice(1), { brief: !rawArgs.length }));
     } catch (err) {
       console.error("Draft · Check incomplete · " + err.message);
       process.exitCode = 2;

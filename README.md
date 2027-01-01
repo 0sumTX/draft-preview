@@ -1,6 +1,14 @@
 # Draft
 
-Check a Solana release before you ship. Rehearse an upgrade locally or give reviewers a live devnet preview on a pull request.
+From the root of your Solana Git repo, run this with Node.js 20 or later.
+
+```sh
+npx --yes @0tx/cli
+```
+
+Draft checks the files in your checkout and points to code worth reviewing. It can flag a LiteSVM test that accepts any error, an RPC reader with a version limit, or a deploy script tied to an older CLI. It runs locally without a build, wallet or upload.
+
+**REVIEW** gives you a line to inspect and a suggested change. **INCOMPLETE** means coverage is missing. A source check alone cannot tell you what executed. Use `npx @0tx/cli --help` to see the other commands.
 
 ## Did your passing test reach the program?
 
