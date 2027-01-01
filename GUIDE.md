@@ -11,7 +11,7 @@ Check your release scripts, rehearse a Solana upgrade or add a live devnet previ
 From the root of your Git repo, run the following with Node.js 20 or later.
 
 ```sh
-npx --yes @0tx/cli
+npx @0tx/cli
 ```
 
 With no arguments, Draft shows the first location for each matching check in the working tree, including nested projects. Use `npx @0tx/cli preflight` to see up to eight locations per check and the recorded demo command. Use `npx @0tx/cli --help` for the command list.
@@ -662,7 +662,7 @@ For deployment costs, compare `binary-bytes` (including `padding-bytes`) with `l
 
 ```sh
 # Check this Git checkout without running its code
-npx --yes @0tx/cli
+npx @0tx/cli
 
 # Deploy or upgrade in place (saves lease credential to .draft-lease.json)
 npx @0tx/cli deploy target/deploy/my_program.so --build "cargo build-sbf --tools-version v1.56 --arch v3"

@@ -36,6 +36,7 @@ test("the docs, help and first run agree on the public commands",t=>{
     const text = readFileSync(new URL(file,import.meta.url),"utf8");
     assert.doesNotMatch(text,/(?:#|@)test\/runtime-|test branch/i,file);
     if (file.endsWith(".md")) {
+      assert.doesNotMatch(text,/npx (?:--yes|-y) @0tx\/cli\b/,file);
       assert.ok(text.includes(check),file);
       assert.doesNotMatch(text,/npx (?:--yes )?github:0sumTX\/draft-preview/,file);
     }

@@ -5,7 +5,7 @@ description: Check whether passing LiteSVM tests reached a Solana program, revie
 
 # Draft
 
-**Start in the Git repo root.** Run `npx --yes @0tx/cli` with Node.js 20+. It reads local files, including nested Rust projects, without building, running tests or uploading. Report the most relevant location, what to check and any skipped files. A source match is a lead. Only claim a runtime failure after observing it. An exit code of 0 means the scan completed.
+**Start in the Git repo root.** Run `npx @0tx/cli` with Node.js 20+. It reads local files, including nested Rust projects, without building, running tests or uploading. Report the most relevant location, what to check and any skipped files. A source match is a lead. Only claim a runtime failure after observing it. An exit code of 0 means the scan completed.
 
 **Check a passing Rust test.** Run `npx @0tx/cli litesvm --strict` from the Cargo workspace (often `anchor/`) with Node.js 20+, one locked crates.io LiteSVM version and the build your tests require. Add `--so target/deploy/my_program.so` to verify a specific binary. This local command runs the project's tests without deploying or uploading. Report the source line, whether execution reached the program and the observed error. Exit 1 means the check or tests failed. Exit 2 means strict mode blocked a finding. Separate advisory observations from blockers. [See examples](GUIDE.md#litesvm-execution--binary-receipts).
 

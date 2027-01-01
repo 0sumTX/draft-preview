@@ -3,7 +3,7 @@
 From the root of your Solana Git repo, run this with Node.js 20 or later.
 
 ```sh
-npx --yes @0tx/cli
+npx @0tx/cli
 ```
 
 Draft checks the files in your checkout and points to code worth reviewing. It can flag a LiteSVM test that accepts any error, an RPC reader with a version limit, or a deploy script tied to an older CLI. It runs locally without a build, wallet or upload.
