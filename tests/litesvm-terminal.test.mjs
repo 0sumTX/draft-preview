@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -31,4 +31,18 @@ test("binary verification, observations and manifest-only coverage are distinct"
   assert.match(plain, /aaaaaaaaaaaa.*loaded and invoked/);
   assert.match(plain, /2 passed.*2 transactions/);
   assert.match(formatReceiptTerminal(buildReceipt(null, { passed: 1 }), true), /[Mm]anifest only/);
+});
+
+test("GitHub annotations stay relative to a symlinked checkout", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "draft-annotation-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const workspace = join(dir, "checkout");
+  symlinkSync(dir, workspace, "dir");
+  const original = process.env;
+  t.after(() => { process.env = original; });
+  process.env = { ...original, GITHUB_ACTIONS: "true", GITHUB_WORKSPACE: workspace };
+  const log = t.mock.method(console, "log", () => {});
+  const issue = { confidence: "confirmed", file: "tests.rs", line: 12, message: "Rejected" };
+  formatReceiptMarkdown(buildReceipt({ all_findings: [issue] }), join(realpathSync(dir), "anchor"), true);
+  assert.equal(log.mock.calls[0].arguments[0], "::error file=anchor/tests.rs,line=12::Rejected");
 });

@@ -1275,9 +1275,11 @@ export function formatReceiptMarkdown(receipt, root, strict) {
 
   // Emit GitHub annotations only for confirmed issues with file locations.
   if (process.env.GITHUB_ACTIONS === "true") {
+    const workspace = process.env.GITHUB_WORKSPACE || root;
+    const checkout = existsSync(workspace) ? realpathSync(workspace) : workspace;
     for (const f of blocking.slice(0, 10)) {
       if (!f.file) continue;
-      const ghPath = relative(process.env.GITHUB_WORKSPACE || root, join(root, f.file));
+      const ghPath = relative(checkout, join(root, f.file));
       const lineArg = f.line ? `,line=${f.line}` : "";
       console.log(`::${strict ? "error" : "warning"} file=${safe(ghPath)}${lineArg}::${safe(f.message)}`);
     }
