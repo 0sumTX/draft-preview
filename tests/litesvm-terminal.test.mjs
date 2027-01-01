@@ -18,6 +18,7 @@ test("a failed transaction in a passing test gets a location and a fix in plain 
   assert.match(formatReceiptMarkdown(receipt, dir, true), /<details>/);
   const same = buildReceipt(obs, { passed: 1 }, { baseReceipt: receipt });
   assert.match(formatReceiptTerminal(same, true), /PASS[\s\S]*0 new, 0 fixed, 1 existing/);
+  assert.match(formatReceiptMarkdown(same, dir, true), /1 confirmed issue remains/);
 });
 
 test("binary verification, observations and manifest-only coverage are distinct", () => {
@@ -30,7 +31,9 @@ test("binary verification, observations and manifest-only coverage are distinct"
   assert.match(plain, /PASS[\s\S]*Observation[\s\S]*Review this error/);
   assert.match(plain, /aaaaaaaaaaaa.*loaded and invoked/);
   assert.match(plain, /2 passed.*2 transactions/);
-  assert.match(formatReceiptTerminal(buildReceipt(null, { passed: 1 }), true), /[Mm]anifest only/);
+  const manifest = buildReceipt(null, { passed: 1 });
+  assert.match(formatReceiptTerminal(manifest, true), /[Mm]anifest only/);
+  assert.doesNotMatch(formatReceiptMarkdown(manifest, ".", true), /execution check passed/);
 });
 
 test("GitHub annotations stay relative to a symlinked checkout", (t) => {

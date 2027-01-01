@@ -1257,10 +1257,15 @@ export function formatReceiptMarkdown(receipt, root, strict) {
     const loc = locOf(primary);
     const label = primary.confidence === "confirmed" ? "**Fix**" : "**Check**";
     lines.push(`${label}${loc ? ` ${loc} —` : ""} ${safe(primary.suggested_fix)}`);
+  } else if (receipt.has_baseline && confirmed.length) {
+    lines.push("### No new LiteSVM findings", "");
+    lines.push(`${confirmed.length} confirmed issue${confirmed.length === 1 ? " remains" : "s remain"} from the baseline.`);
   } else if (receipt.has_baseline && fixed.length) {
     const firstFix = fixed[0];
     lines.push("### ✅ This PR resolved a prior test-integrity finding", "");
     lines.push(`Resolved: ${safe(firstFix.message)} (${fixed.length} finding${fixed.length === 1 ? "" : "s"} resolved vs. baseline).`);
+  } else if (!receipt.transactions) {
+    lines.push("### Cargo test targets checked", "", "Manifest only. No LiteSVM transactions were traced.");
   } else {
     lines.push("### ✅ LiteSVM execution check passed", "");
     if (receipt.binary_check?.status === "loaded_and_invoked") {
@@ -1269,7 +1274,7 @@ export function formatReceiptMarkdown(receipt, root, strict) {
         `Deploy binary \`${b.expected_sha256.slice(0, 12)}\` was loaded and invoked in ${b.invoked_tx_count} transaction${b.invoked_tx_count === 1 ? "" : "s"} (${b.succeeded_tx_count} succeeded, ${b.failed_tx_count} failed), with no confirmed issues.`,
       );
     } else {
-      lines.push("All observed negative assertions reached a program and no confirmed issues were detected.");
+      lines.push("No confirmed issues were detected in the observed transactions.");
     }
   }
 
