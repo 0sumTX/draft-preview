@@ -834,7 +834,7 @@ test("release hints distinguish live, staged and proposed changes in one dated o
   ].join("\n"));
   const {stdout,status}=run();
   assert.equal(status,0);
-  assert.match(stdout,/Mainnet \+ devnet snapshot · Dec 30, 2026 PT/);
+  assert.match(stdout,/Mainnet \+ devnet snapshot · Jan 1, 2027 PT/);
   assert.equal(stdout.match(/snapshot/g)?.length,1);
   assert.deepEqual(stdout.split("\n").filter(s=>s.includes("SIMD-")),[
     "ExtendProgram removal · SIMD-0685 · ○ Not live",

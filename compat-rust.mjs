@@ -31,25 +31,35 @@ function inspectRetry(fn, text, report) {
   if (!send) return;
   const [, bank, tx] = send;
   const values = new Map(), signed = new Map(), sent = new Set();
+  // Rust can shadow an input between two identical-looking calls.
+  function input(expr) {
+    const bindings = [];
+    expr.cursor().iterate(node => {
+      if (node.name !== "Identifier") return;
+      const binding = values.get(text(node));
+      if (binding) bindings.push(binding.from);
+    });
+    return {source:text(expr),bindings};
+  }
   let local = false;
   for (const stmt of statements) {
     const id = stmt.getChild("BoundIdentifier");
     if (stmt.name === "LetDeclaration" && id) {
       const name = text(id), rhs = children(stmt).at(-2);
-      const value = text(rhs);
+      const value = input(rhs);
       signed.delete(name);
       if (name === bank) {
-        local = /^(?:litesvm::)?LiteSVM::(?:new|default)\(\)$/.test(value);
+        local = /^(?:litesvm::)?LiteSVM::(?:new|default)\(\)$/.test(value.source);
         sent.clear();
       }
       if (rhs.name === "CallExpression" && text(rhs.firstChild) === "Transaction::new_signed_with_payer") {
-        const args = children(rhs.getChild("ArgList")).filter(n => !["(",")",","].includes(n.name)).map(text);
-        const ix = args[0]?.match(/^&\[(\w+)\]$/)?.[1];
-        if (args.length === 4 && ix && values.has(ix) && values.get(args[3]) === bank + ".latest_blockhash()") {
-          signed.set(name, JSON.stringify([values.get(ix),args[1],args[2]]));
+        const args = children(rhs.getChild("ArgList")).filter(n => !["(",")",","].includes(n.name)).map(input);
+        const ix = args[0]?.source.match(/^&\[(\w+)\]$/)?.[1];
+        if (args.length === 4 && ix && values.has(ix) && values.get(args[3].source)?.value.source === bank + ".latest_blockhash()") {
+          signed.set(name, JSON.stringify([values.get(ix).value,args[1],args[2]]));
         }
       }
-      values.set(name, value);
+      values.set(name, {from:id.from,value});
     } else {
       const previous = text(stmt).match(/^(\w+)\.send_transaction\((\w+)\)\.unwrap\(\);$/);
       if (previous?.[1] === bank && signed.has(previous[2])) sent.add(signed.get(previous[2]));

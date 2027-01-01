@@ -16,7 +16,7 @@ npx @0tx/cli
 
 With no arguments, Draft shows up to eight locations per check in the working tree, including nested projects. If matches are omitted, run it in a narrower directory. Use `npx @0tx/cli preflight` for reference locations, CLI pins, future format changes and the recorded demo command. Use `npx @0tx/cli --help` for the command list.
 
-`REVIEW` means a pattern deserves inspection. `SCANNED` means no action was suggested in the files checked. A partial scan reports the skipped count. `INCOMPLETE` indicates missing coverage without a finding. None of these results verifies runtime compatibility.
+`REVIEW` means a pattern deserves inspection. `SCANNED` means no action was suggested in the files checked. A partial scan shows the skipped count and why the first eight files were skipped. `INCOMPLETE` indicates missing coverage without a finding. None of these results verifies runtime compatibility.
 
 For Rust tests, Draft looks for a locally constructed LiteSVM and a final `assert!(result.is_err())` on a direct transaction send. It checks for repeated signing expressions using the same instruction builder, payer, signers and latest blockhash lookup. Different runtime values can produce different transactions. Helpers and other assertion shapes can be missed. [Run the instrumented tests](#litesvm-execution--binary-receipts) to see the actual rejection.
 
@@ -24,7 +24,7 @@ Run `npx @0tx/cli --version` or `npx @0tx/cli -v` to see the installed version. 
 
 **Read the status beside each SIMD.** ● Live means the change was active on both mainnet and devnet at the snapshot date. ◐ shows how many rollout steps were active. ○ marks an inactive change, a proposal or work in development. The label applies to the named change. For example, ○ Not live beside `ExtendProgram` removal means the removal was inactive.
 
-The Dec 30, 2026 PT snapshot uses finalized mainnet slot `487968940` and devnet slot `538906514` for v1 transactions, all five rent steps and `ExtendProgram` removal. The proposal and development labels follow the Solana Foundation pages below. A proposed change may never activate. Confirm your target cluster before changing a release.
+The Jan 1, 2027 PT snapshot uses finalized mainnet slot `488783536` and devnet slot `539641761` for v1 transactions, all five rent steps and `ExtendProgram` removal. The proposal and development labels follow the Solana Foundation pages below. A proposed change may never activate. Confirm your target cluster before changing a release.
 
 | What Draft found | What to do next |
 | --- | --- |

@@ -74,6 +74,22 @@ test("a distinct transaction or fresh blockhash gets only broad assertion advice
   }
 });
 
+test("same Rust spelling with a new amount or signer binding is not duplicate evidence", t => {
+  const { write, run } = checkout(t);
+  const amounts = retry.replace("let ix = deposit(10);", "let amount = 1; let ix = deposit(amount);")
+    .replace("let next_ix = deposit(10);", "let amount = 2; let next_ix = deposit(amount);");
+  const signers = retry.replace("let ix =", "let alice = Keypair::new(); let ix =")
+    .replace("let next_ix =", "let alice = Keypair::new(); let next_ix =");
+  for (const source of [amounts, signers]) {
+    write("tests.rs", source);
+    const output = run();
+    assert.match(output, /Test accepts any error/);
+    assert.doesNotMatch(output, /AlreadyProcessed|duplicate/i);
+  }
+  write("tests.rs", amounts.replace("let amount = 2; ", ""));
+  assert.match(run(), /AlreadyProcessed/);
+});
+
 test("an explicit error, strings, comments, ignored files and symlinks do not trigger the hint", t => {
   const { file, write, run } = checkout(t);
   write("safe.rs", retry.replace(/assert!.*;/, "assert_eq!(result.unwrap_err().err, TransactionError::AlreadyProcessed);"));
@@ -84,7 +100,22 @@ test("an explicit error, strings, comments, ignored files and symlinks do not tr
   symlinkSync(file("ignored.rs"), file("link.rs"));
   const partial = run();
   assert.match(partial, /partial/i);
+  assert.match(partial, /link\.rs · linked path/);
   assert.doesNotMatch(partial, /AlreadyProcessed|is_err|No matching risk|clean/i);
+});
+
+test("incomplete scans explain size and parser gaps without exposing source or unsafe paths", t => {
+  const { write, run } = checkout(t);
+  write("pnpm-lock.yaml", "x".repeat(512*1024+1));
+  write("reader.ts", "const PRIVATE_TEXT = ; rpc.getBlock(slot, {maxSupportedTransactionVersion: 0});");
+  write("bad\npath.ts", "const a = 1;");
+  write("valid.ts", "const b = 2;");
+  for (const out of [run(), run("preflight")]) {
+    assert.match(out, /1 file checked · Partial · 3 skipped/);
+    assert.match(out, /pnpm-lock\.yaml · exceeds 512 KiB/);
+    assert.match(out, /reader\.ts · could not parse/);
+    assert.doesNotMatch(out, /PRIVATE_TEXT|bad\npath|RPC limit/);
+  }
 });
 
 test("non-Rust repos still get release checks and a repo without supported files stays inconclusive", t => {

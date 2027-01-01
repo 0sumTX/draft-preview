@@ -134,12 +134,18 @@ export function compat(args, { brief = false } = {}) {
   const results = {deploy:[],commands:[],v0Readers:[],v1Readers:[],rent:[],v0Builders:[],builds:[],buildRisks:[],retries:[],assertions:[]};
   const pins = new Map();
   let skipped = 0, count = 0, total = 0;
+  const gaps = [];
+  function skip(file,reason) {
+    skipped++;
+    const path = /^[\w. /-]{1,180}$/.test(file) ? file : "[path omitted]";
+    if (gaps.length < 8) gaps.push("  " + path + " · " + reason);
+  }
   try {
     if (realpathSync(builds) === join(root,builds)) {
       for (const item of readdirSync(builds)) if (item.endsWith(".so")) files.push(builds+"/"+item);
-    } else skipped++;
+    } else skip(builds,"linked path");
   } catch (err) {
-    if (err.code !== "ENOENT") skipped++;
+    if (err.code !== "ENOENT") skip(builds,"could not list builds");
   }
   // LiteSVM checks inspect the test itself. Other sample code is only context.
   const reference = {rent:[],v0Readers:[],v1Readers:[],v0Builders:[],deploy:[],commands:[]};
@@ -154,21 +160,24 @@ export function compat(args, { brief = false } = {}) {
     let fd;
     try {
       const path = join(root,file);
-      if ((count >= 3000 && !file.endsWith(".so")) || /[\x00-\x1f\x7f]/.test(file) || realpathSync(path) !== path) { skipped++; continue; }
+      if (count >= 3000 && !file.endsWith(".so")) { skip(file,"3,000 file limit"); continue; }
+      if (/[\x00-\x1f\x7f]/.test(file)) { skip(file,"unsupported path"); continue; }
+      if (realpathSync(path) !== path) { skip(file,"linked path"); continue; }
       fd = openSync(path,constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
       const info = fstatSync(fd);
-      if (!info.isFile()) { skipped++; continue; }
+      if (!info.isFile()) { skip(file,"not a regular file"); continue; }
       if (file.endsWith(".so")) {
         const {label,risk} = header(fd);
         add(risk ? "buildRisks" : "builds",file+" · "+label);
       } else {
-        if (info.size > 512*1024 || total + info.size > 24*1024*1024) { skipped++; continue; }
+        if (info.size > 512*1024) { skip(file,"exceeds 512 KiB"); continue; }
+        if (total + info.size > 24*1024*1024) { skip(file,"24 MiB scan limit"); continue; }
         total += info.size;
         inspect(file,readFileSync(fd,"utf8"),add,pins);
       }
       count++;
-    } catch {
-      skipped++;
+    } catch (err) {
+      skip(file,err instanceof SyntaxError ? "could not parse" : "could not check");
     } finally {
       if (fd !== undefined) closeSync(fd);
     }
@@ -214,7 +223,7 @@ export function compat(args, { brief = false } = {}) {
   const growth = brief ? results.deploy : results.deploy.concat(failedPins,results.commands,otherPins);
   // Offline status as of the release review. Runtime rehearsals use their own observations.
   if (growth.length || results.v0Readers.length || results.rent.length || (!brief && context))
-    output.push("Mainnet + devnet snapshot · Dec 30, 2026 PT");
+    output.push("Mainnet + devnet snapshot · Jan 1, 2027 PT");
   section("LiteSVM · Possible duplicate transaction",results.retries,
     "Two sends have matching signing expressions. is_err() could accept AlreadyProcessed before the program runs.\n" +
     "For a new attempt, call svm.expire_blockhash() before fetching the next blockhash and assert the intended error.");
@@ -242,6 +251,10 @@ export function compat(args, { brief = false } = {}) {
       "Expect v2 transactions? Replay a v2 response before raising the limit.",reference.v1Readers);
   }
   section("Program headers · target/deploy",brief ? results.buildRisks : results.buildRisks.concat(results.builds));
+  if (skipped) {
+    output.push("", "Skipped files", ...gaps);
+    if (skipped > gaps.length) output.push("  " + (skipped-gaps.length) + " more. Run from a narrower subdirectory.");
+  }
   if (!count) output.push("", "No supported files checked. Run from your Solana project root.",
     "Draft looks for scripts, configuration, JS/TS, Rust and target/deploy/*.so.");
   else if (!risks && skipped) output.push("", brief || context || failedPins.length ? "Coverage is incomplete. Runtime compatibility remains untested."
