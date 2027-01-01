@@ -13,8 +13,8 @@ function checkout(t) {
   execFileSync("git", ["init", "-q"], { cwd });
   const file = name => join(cwd, name);
   const write = (name, body) => writeFileSync(file(name), body);
-  const run = () => {
-    const result = spawnSync(process.execPath, [cli], { cwd, encoding: "utf8", env: { PATH: cwd + ":" + process.env.PATH } });
+  const run = (...args) => {
+    const result = spawnSync(process.execPath, [cli, ...args], { cwd, encoding: "utf8", env: { PATH: cwd + ":" + process.env.PATH } });
     assert.equal(result.status, 0, result.stderr);
     return result.stdout;
   };
@@ -92,4 +92,63 @@ test("non-Rust repos still get release checks and a repo without supported files
   assert.match(run(), /No supported files checked/);
   write("app.ts", "connection.getTransaction(sig, { maxSupportedTransactionVersion: 0 });");
   assert.match(run(), /app.ts:1 .*RPC limit v0/);
+});
+
+test("protocol constants stay in preflight, a rent calculation using one still needs review", t => {
+  const { write, run } = checkout(t);
+  write("protocol.rs", "pub mod next { pub const LAMPORTS_PER_BYTE: u64 = 6333; }");
+  write("schedule.ts", "export const rentPerByte = 6960;");
+  assert.doesNotMatch(run(), /REVIEW|SIMD-0437|lamports per byte/);
+  const details = run("preflight");
+  assert.match(details, /Reference only[\s\S]*protocol\.rs:1[\s\S]*schedule\.ts:1/);
+  assert.doesNotMatch(details, /Fixed rent estimates|getMinimumBalanceForRentExemption/);
+  write("app.ts", "const rentPerByte = 6960;\nconst reserveRent = (space + 128) * rentPerByte;");
+  write("cost.rs", "const LAMPORTS_PER_BYTE: u64 = 6333;\nfn quote(size:u64) { let rent = (size + 128) * LAMPORTS_PER_BYTE; }");
+  const review = run();
+  assert.match(review, /REVIEW[\s\S]*app\.ts:2[\s\S]*cost\.rs:2/);
+  assert.doesNotMatch(review, /protocol\.rs|schedule\.ts|cost\.rs:1|app\.ts:1/);
+});
+
+test("type tests, examples, fixtures and a build pin alone are not application warnings", t => {
+  const { file, write, run } = checkout(t);
+  const call = "rpc.getBlock(slot, {maxSupportedTransactionVersion: 0});";
+  for (const dir of ["__tests__", "examples", "__fixtures__"]) {
+    mkdirSync(file(dir));
+    write(dir + "/reader.ts",call);
+  }
+  write("parse.test-d.ts", call);
+  write("Makefile", "SOLANA_CLI_VERSION = 4.4.2");
+  write("examples/deploy.sh", "solana program extend $ID 1024");
+  const quick = run();
+  assert.match(quick, /SCANNED/);
+  assert.doesNotMatch(quick, /REVIEW|RPC limit|SIMD-|upgrade failed/);
+  const details = run("preflight");
+  assert.match(details, /Makefile:1 · CLI 4\.4\.2 pin/);
+  assert.match(details, /Reference only[\s\S]*examples\/reader.ts:1.*example/);
+  assert.doesNotMatch(details, /-32015|Test maxSupported/);
+  write("release.sh", "solana program extend $ID 1024");
+  assert.match(run(), /REVIEW[\s\S]*release\.sh:1 · solana program extend/);
+});
+
+test("the default report shows distinct readers and tells the maintainer to check their decoder", t => {
+  const { file, write, run } = checkout(t);
+  const call = "rpc.getBlock(slot, {maxSupportedTransactionVersion: 0});\n";
+  write("a.test.ts", call.repeat(12));
+  for (let i=1; i<=5; i++) write("feature"+i+".ts",call);
+  write("reader.ts",call);
+  write("transactions.ts",call);
+  const before = run();
+  assert.match(before, /REVIEW[\s\S]*feature1\.ts:1[\s\S]*reader\.ts:1[\s\S]*transactions\.ts:1/);
+  assert.match(before, /SDK.*decod/i);
+  assert.doesNotMatch(before, /a\.test\.ts/);
+  rmSync(file("reader.ts"));
+  assert.doesNotMatch(run(), /reader\.ts:1/);
+  assert.match(run("preflight"),/a\.test\.ts/);
+});
+
+test("proposed and in-development formats alone do not trigger REVIEW", t => {
+  const { write, run } = checkout(t);
+  write("sender.ts", "createTransactionMessage({version:0}); rpc.getBlock(slot,{maxSupportedTransactionVersion:1});");
+  assert.match(run(),/SCANNED/);
+  assert.match(run("preflight"),/SIMD-0741[\s\S]*SIMD-0759/);
 });

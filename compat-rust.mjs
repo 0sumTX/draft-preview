@@ -69,10 +69,10 @@ export function inspectRust(file,source,add) {
   const name = n => text(n).replace(/^r#/,"");
   const fileLabel = sampleLabel(file);
   let line=1, offset=0;
-  function report(n,group,description,test) {
+  function report(n,group,description,test,definition=false) {
     while (offset < n.from) if (source[offset++] === "\n") line++;
     const label = fileLabel || (test ? " · test code" : "");
-    add(group,file + ":" + line + " · " + description + label,!!label);
+    add(group,file + ":" + line + " · " + description + label,!!label,definition);
   }
 
   function path(n) {
@@ -175,7 +175,7 @@ export function inspectRust(file,source,add) {
     const amount=rate || empty ? value(expr,scope) : fixedRate(expr,scope);
     if (!(amount>0) || (!empty && amount>=10000)) return;
     const units = empty ? " for an empty account" : " per byte" + (rate?.[1] ? " per year" : "");
-    report(id,"rent",amount.toLocaleString("en-US")+" lamports"+units,test);
+    report(id,"rent",amount.toLocaleString("en-US")+" lamports"+units,test,!!rate || empty);
   }
 
   function walk(n,types,scope,test=false) {

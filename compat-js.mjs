@@ -3,9 +3,10 @@ import babel from "./babel-parser.mjs";
 import { isTest } from "./coverage.mjs";
 
 export function sampleLabel(file) {
-  if (/(?:^|\/)(?:__fixtures__|fixtures?)\/|[.-]fixture\.(?:[cm]?[jt]sx?|rs)$/.test(file)) return " · fixture";
-  if (/(?:^|\/)(?:tests?\/.*|tests?)\.rs$/.test(file)) return " · test file";
-  return isTest(file) ? " · test file" : "";
+  if (/(?:^|\/)(?:__fixtures__|fixtures?|__mocks__|mocks?)\/|[.-]fixture\.(?:[cm]?[jt]sx?|rs)$/.test(file)) return " · fixture";
+  if (isTest(file) || /(?:^|\/)(?:__tests__|tests?|benches)\/|(?:^|\/)(?:tests?|test_\w+|\w+_tests?)\.rs$|\.test-d\.[cm]?ts$/.test(file)) return " · test file";
+  if (/(?:^|\/)(?:examples?|samples?)\//.test(file)) return " · example";
+  return "";
 }
 
 const relevant = /maxSupportedTransactionVersion|createTransactionMessage|compileToV0Message|MessageV0|(?:\b|_)(?:rent|lamports|RENT|LAMPORTS)|Rent|Lamports/;
@@ -76,7 +77,7 @@ function rent(name,expr,scope) {
   }
   const amount = number(value,scope,"rent");
   if (Number.isInteger(amount) && amount > 0 && amount < 10000)
-    return amount.toLocaleString("en-US") + " lamports per byte" + (rate?.[1] ? " per year" : "");
+    return { text: amount.toLocaleString("en-US") + " lamports per byte" + (rate?.[1] ? " per year" : ""), definition: !!rate };
 }
 
 // A later spread or computed key can override a literal option.
@@ -203,9 +204,10 @@ export function inspectJS(file,source,add,startLine=0) {
   }
   const root = Object.create(null);
   walk(program,root,root);
-  const suffix = (embedded ? " · embedded JS" : "") + sampleLabel(file);
-  function report(n,group,text) {
-    if (text) add(group,file + ":" + n.loc.start.line + " · " + text + suffix);
+  const label = sampleLabel(file);
+  const suffix = (embedded ? " · embedded JS" : "") + label;
+  function report(n,group,text,definition=false) {
+    if (text) add(group,file + ":" + n.loc.start.line + " · " + text + suffix,!!label,definition);
   }
   const seen = new Set();
   function reader(expr,scope,depth=0) {
@@ -227,8 +229,10 @@ export function inspectJS(file,source,add,startLine=0) {
     if (n.type === "VariableDeclarator" || n.type === "AssignmentExpression") {
       const id = n.id || n.left;
       const name = isMember(id) ? member(id) : id.name;
-      if (typeof name === "string" && (!n.operator || n.operator === "="))
-        report(n,"rent",rent(name,n.init || n.right,scope));
+      if (typeof name === "string" && (!n.operator || n.operator === "=")) {
+        const match = rent(name,n.init || n.right,scope);
+        if (match) report(n,"rent",match.text,match.definition);
+      }
     } else {
       reader(readOptions(n),scope);
       if (n.type !== "ObjectExpression") report(n,"v0Builders",builder(n,scope));

@@ -829,7 +829,7 @@ test("release hints distinguish live, staged and proposed changes in one dated o
   write("client.ts",[
     "rpc.getBlock(slot, {maxSupportedTransactionVersion: 0});",
     "rpc.getBlock(slot, {maxSupportedTransactionVersion: 1});",
-    "const RENT_PER_BYTE = 6960;",
+    "const rent = (accountSize + 128) * 6960;",
     "message.compileToV0Message();",
   ].join("\n"));
   const {stdout,status}=run();

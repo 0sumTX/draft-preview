@@ -6,9 +6,9 @@ From the root of your Solana Git repo, run this with Node.js 20 or later.
 npx @0tx/cli
 ```
 
-Draft checks the files in your checkout and points to code worth reviewing. It can flag a LiteSVM test that accepts any error, an RPC reader with a version limit, or a deploy script tied to an older CLI. It runs locally without a build, wallet or upload.
+Draft checks the files in your checkout and points to code worth reviewing. It can flag a LiteSVM test that accepts any error, an RPC reader capped at v0, or a rent estimate that multiplies account size by a fixed rate. It runs locally without a build, wallet or upload.
 
-**REVIEW** gives you a line to inspect and a suggested change. **INCOMPLETE** means coverage is missing. A source check alone cannot tell you what executed. Use `npx @0tx/cli --help` to see the other commands.
+**REVIEW** points to a location to check. **SCANNED** means no action was suggested in the files checked. **INCOMPLETE** means coverage is missing. A source check alone cannot tell you what executed. Use `npx @0tx/cli --help` to see the other commands.
 
 ## Did your passing test reach the program?
 
@@ -30,7 +30,7 @@ Run this from the root of a Solana Git repo with Node.js 20 or later.
 npx @0tx/cli preflight
 ```
 
-Draft flags deploy commands, CLI versions, fixed rent estimates, v0 transaction builders and RPC version limits. Each SIMD label shows the rollout stage from a dated mainnet and devnet snapshot. If you have a local build, it reads the sBPF version too. Your files stay local. No wallet, build or validator required.
+The detailed report includes deploy commands, CLI pins, rent calculations, v0 transaction builders and RPC version limits. Tests, examples and protocol constants can help explain a change without showing that your app is affected. Each SIMD label shows the rollout stage from a dated mainnet and devnet snapshot. If you have a local build, it reads the sBPF version too. Your files stay local. No wallet, build or validator required.
 
 **Found a deploy step?** Run `solana --version` in that job. The version you have locally can differ from the one that ships your program. [See what the scan covers](GUIDE.md#check-a-checkout).
 

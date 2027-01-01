@@ -14,9 +14,9 @@ From the root of your Git repo, run the following with Node.js 20 or later.
 npx @0tx/cli
 ```
 
-With no arguments, Draft shows the first location for each matching check in the working tree, including nested projects. Use `npx @0tx/cli preflight` to see up to eight locations per check and the recorded demo command. Use `npx @0tx/cli --help` for the command list.
+With no arguments, Draft shows up to eight locations per check in the working tree, including nested projects. If matches are omitted, run it in a narrower directory. Use `npx @0tx/cli preflight` for reference locations, CLI pins, future format changes and the recorded demo command. Use `npx @0tx/cli --help` for the command list.
 
-`REVIEW` means a pattern deserves inspection. `SCANNED` means no risk pattern matched the files checked. A partial scan reports the skipped count. `INCOMPLETE` indicates missing coverage without a finding. None of these results verifies runtime compatibility.
+`REVIEW` means a pattern deserves inspection. `SCANNED` means no action was suggested in the files checked. A partial scan reports the skipped count. `INCOMPLETE` indicates missing coverage without a finding. None of these results verifies runtime compatibility.
 
 For Rust tests, Draft looks for a locally constructed LiteSVM and a final `assert!(result.is_err())` on a direct transaction send. It checks for repeated signing expressions using the same instruction builder, payer, signers and latest blockhash lookup. Different runtime values can produce different transactions. Helpers and other assertion shapes can be missed. [Run the instrumented tests](#litesvm-execution--binary-receipts) to see the actual rejection.
 
@@ -30,7 +30,7 @@ The Dec 30, 2026 PT snapshot uses finalized mainnet slot `487968940` and devnet 
 | --- | --- |
 | `solana program extend` | If `ExtendProgram` is disabled, this step can fail before the new build is installed. Check [automatic resizing and removal](https://solana.com/upgrades/simpler-program-deploys) separately. |
 | `solana program deploy` or a CLI version | Run `solana --version` inside the release job. Rehearse that exact command with a larger build. |
-| `maxSupportedTransactionVersion: 0` on a block or transaction read | [v1 transactions](https://solana.com/upgrades/larger-transaction-sizes) are live on devnet and mainnet (SIMD-0385). A v0 limit can reject a v1 read with RPC error `-32015`. Test the reader with a limit of 1 on both versions. |
+| `maxSupportedTransactionVersion: 0` on a block or transaction read | [v1 transactions](https://solana.com/upgrades/larger-transaction-sizes) are live on devnet and mainnet (SIMD-0385). A v0 limit can reject a v1 read with RPC error `-32015`. Test the reader with a limit of 1 on both versions. Verify that your installed SDK decodes the responses and the app displays the expected data. |
 | `maxSupportedTransactionVersion: 1` on a block or transaction read | [v2 transactions](https://solana.com/upgrades/post-quantum-transaction-signing) are in development (SIMD-0759). Replay a v2 response before raising the limit. The scan cannot check decoding or cluster activation. |
 | Fixed rent rate | [Rent changes in stages](https://solana.com/upgrades/reduced-rent) (SIMD-0437). Compare the deposit with `getMinimumBalanceForRentExemption(dataLength)` for the same account size on your target cluster. Keep any safety margin separate. |
 | Code that builds v0 transactions | [v0 removal](https://solana.com/upgrades/transaction-v0-removal) is proposed with no activation date (SIMD-0741). Try the same instructions in v1 with lookup table addresses inlined. Check the serialized size and account count. Keep historical v0 decoding. |
@@ -54,7 +54,7 @@ This displays [six recorded local runs](examples/hello/) without reading your re
 
 ### What the scan covers
 
-Start with the file and line. Draft labels Rust, JavaScript and TypeScript test files and fixtures by path. It also marks Rust code under direct test attributes. Application findings appear first. A match in a test can be useful as a replay case. Check the release path separately.
+Start with the file and line. Draft uses paths and direct Rust test attributes to identify tests, fixtures and examples. It keeps those compatibility matches in the detailed report as reference material. LiteSVM checks still highlight problems in the tests themselves. A path is a clue about usage. Check the actual release job, especially when shipping an example or a build that shares code with tests.
 
 Draft parses JavaScript and TypeScript locally, including JSX and TSX. It follows named Solana imports, aliases and simple same-file constants. A Kit call such as `build({ version })` can surface even when the import was renamed. Dynamic values, cross-file wrappers and runtime overrides can hide a match. Draft does not execute your code or load your compiler configuration.
 
@@ -64,7 +64,7 @@ Draft flags `maxSupportedTransactionVersion` in JS and TypeScript when it can co
 
 Draft parses Rust syntax offline. It recognizes nested imports such as `use solana_message::{v0::Message as Wire}` followed by `Wire::try_compile(...)`, local type aliases and simple integer products. It marks `#[cfg(test)]` and `#[test]` code separately. Draft skips relevant files it cannot parse and reports partial coverage. It does not run Cargo, expand macros, evaluate build flags or resolve types across files. A name match alone cannot prove that a transaction is sent.
 
-In JavaScript, TypeScript and Rust, Draft looks for numeric rates named like `RENT_LAMPORTS_PER_BYTE` and `LAMPORTS_PER_BYTE_YEAR`, and simple rent formulas such as `(size + 128) * 6960`. Annual rates, per-byte rates and total deposits have different units. For a Rust constant named `RENT_MINIMUM_FOR_EMPTY_ACCOUNT`, compare the total with `getMinimumBalanceForRentExemption(0)`. A fixed estimate may include deliberate headroom. Draft does not query the cluster or calculate a replacement rate.
+In JavaScript, TypeScript and Rust, Draft looks for numeric rates named like `RENT_LAMPORTS_PER_BYTE` and `LAMPORTS_PER_BYTE_YEAR`, and simple rent formulas such as `(size + 128) * 6960`. A named rate or deposit alone appears under reference details. A calculation using account size and a fixed rate warrants review. Annual rates, per-byte rates and total deposits have different units. For a Rust constant named `RENT_MINIMUM_FOR_EMPTY_ACCOUNT`, compare the total with `getMinimumBalanceForRentExemption(0)`. A fixed estimate may include deliberate headroom. Draft does not query the cluster or calculate a replacement rate.
 
 For v0 builders, Draft recognizes `createTransactionMessage({ version: 0 })`, `.compileToV0Message()`, `MessageV0.compile()` and Rust `v0::Message::try_compile` or `MessageV0::try_compile` calls. A match shows where a message is built. It cannot tell whether the app sends it. RPC version limits and historical decoders alone do not trigger this advisory.
 
