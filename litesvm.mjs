@@ -1,6 +1,6 @@
 // Run locked Rust tests with a temporary, observation-only LiteSVM Cargo override
 // and emit a machine-readable execution + binary receipt (0tx.litesvm.receipt.v1).
-import { execFileSync, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   appendFileSync,
@@ -17,6 +17,7 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
+import { stripVTControlCharacters } from "node:util";
 
 // Observation-only helper appended to the temporary LiteSVM copy.
 // Never logs transaction payloads, account contents or secrets.
@@ -255,6 +256,29 @@ export function acceptsAnyError(source, line, column) {
   const bind = before.match(/^\s*let\s+(\w+)\s*=\s*\w+\s*\.\s*$/);
   const check = tail.match(/^\s*;\s*assert!\s*\(\s*(\w+)\s*\.\s*is_err\s*\(\s*\)\s*[,)]/);
   return Boolean(bind && check && bind[1] === check[1]);
+}
+
+// Recognize only an immediate, direct assertion on this send. Helpers and
+// unmatched Rust syntax keep the refusal change visible for review.
+function checksProgramError(source, line, column, error, name) {
+  const match = /^InstructionError\((\d+), Custom\((\d+)\)\)$/.exec(error);
+  if (!match || line < 1 || column < 1) return false;
+  const [, index, code] = match;
+  const lines = source.split(/\r?\n/);
+  const call = [...(lines[line - 1] ?? "")];
+  const before = call.slice(0, column - 1).join("");
+  const binding = (before.trim() === "." ? lines[line - 2] + before : before)
+    .match(/^\s*let\s+(\w+)\s*=\s*\w+\s*\.\s*$/);
+  if (!binding) return false;
+  const tail = [call.slice(column - 1).join(""), ...lines.slice(line, line + 10)]
+    .join("\n").replace(/\s+/g, "").replace(/,\)/g, ")");
+  const send = tail.match(/^send_transaction\(\w+\)\.(?:expect_err\("[^"]*"\)|unwrap_err\(\));/);
+  if (!send) return false;
+  const assertion = tail.slice(send[0].length);
+  const checks = value => assertion.startsWith(
+    `assert_eq!(${binding[1]}.err,TransactionError::InstructionError(${index},InstructionError::Custom(${value})));`,
+  );
+  return checks(code) || Boolean(name && checks(name + ".into()"));
 }
 
 const SKIP_DIRS = new Set(["target", ".git", "node_modules", ".anchor", "dist", "build"]);
@@ -572,11 +596,13 @@ export function readObservations(events, root, options = {}) {
   }
   const errorCodes = options.errorCodes ?? loadErrorCodes(root, options.idlPath);
 
+  const duplicateFix = "Call svm.expire_blockhash() before getting the next blockhash, sign again and assert the intended program error. For a deliberate duplicate, assert TransactionError::AlreadyProcessed.";
   const programsByKey = new Map();
   const userProgramIds = new Set();
   const programStats = new Map(); // program_id -> { invoked_tx_count, succeeded_tx_count, failed_tx_count }
   const cpiByKey = new Map();
   const failuresByKey = new Map();
+  const assertedFailures = new Set();
   const findingsById = new Map();
   const legacyFindings = new Map();
   let duplicates = 0;
@@ -629,8 +655,7 @@ export function readObservations(events, root, options = {}) {
             line: Number(line),
             observed: "AlreadyProcessed (no program invoked)",
             expected_hint: "Program error or explicit TransactionError::AlreadyProcessed assertion",
-            suggested_fix:
-              "Refresh the blockhash and re-sign for a distinct retry, then assert the specific program error. For an intentional replay, assert TransactionError::AlreadyProcessed directly.",
+            suggested_fix: duplicateFix,
             message: `${name} accepted any error. LiteSVM returned AlreadyProcessed before any program ran.`,
           }),
         );
@@ -732,8 +757,11 @@ export function readObservations(events, root, options = {}) {
 
       const failProg = failedProg || invokedPrograms[0] || null;
       const failKey = `${testName}\t${errorText}\t${reachedProgram ? 1 : 0}`;
-      if (!failuresByKey.has(failKey)) {
-        failuresByKey.set(failKey, {
+      if (failuresByKey.has(failKey)) {
+        // Multiple calls can share an error in a single receipt row.
+        assertedFailures.delete(failuresByKey.get(failKey));
+      } else {
+        const failure = {
           test: testName,
           error: errorText,
           error_name: errorName,
@@ -743,7 +771,11 @@ export function readObservations(events, root, options = {}) {
           broad_assertion: Boolean(broadSite),
           file: broadSite?.file ?? (resolvedFile ? relative(root, resolvedFile) : null),
           line: broadSite?.line ?? (resolvedFile ? Number(lineStr) : null),
-        });
+        };
+        failuresByKey.set(failKey, failure);
+        if (reachedProgram && !broadSite && resolvedFile && checksProgramError(
+          rustCache.get(resolvedFile) ?? "", Number(lineStr), Number(colStr), errorText, errorName,
+        )) assertedFailures.add(failure);
       }
 
       if (!reachedProgram && broadSite) {
@@ -764,7 +796,7 @@ export function readObservations(events, root, options = {}) {
             expected_hint: `Program error or explicit assertion on ${errorText}`,
             suggested_fix:
               errorText === "AlreadyProcessed"
-                ? "Refresh the blockhash and re-sign for a distinct retry, then assert the specific program error. For an intentional replay, assert TransactionError::AlreadyProcessed directly."
+                ? duplicateFix
                 : `Fix transaction setup so the program runs, or assert ${errorText} explicitly if a pre-execution rejection is intended.`,
             message: `${testName} accepted any error, and LiteSVM returned ${errorText} before any program ran.`,
           }),
@@ -903,6 +935,7 @@ export function readObservations(events, root, options = {}) {
     programs,
     binary_check: binaryCheck,
     failures: [...failuresByKey.values()].sort((a, b) => a.test.localeCompare(b.test) || a.error.localeCompare(b.error)),
+    assertedFailures,
     cpi_privileges: cpiPrivileges,
     // Legacy `.findings` array kept for backwards compatibility with pre-program broad assertions.
     findings: [...legacyFindings.values()],
@@ -910,8 +943,24 @@ export function readObservations(events, root, options = {}) {
   };
 }
 
+function isDuplicateRepair(base, head, before, after, assertedFailures) {
+  if (before.length !== 1 || after.length !== 1 || !assertedFailures?.has(after[0])) return false;
+  const [prior] = before;
+  const [current] = after;
+  if (!prior.test || prior.test === "unnamed" || prior.file !== current.file ||
+      prior.error !== "AlreadyProcessed" || prior.reached_program !== false || !prior.broad_assertion) return false;
+
+  const related = (base.findings ?? []).filter(f => f.test === prior.test && f.kind === "pre_program_rejection");
+  if (related.length !== 1 || related[0].confidence !== "confirmed" ||
+      related[0].file !== prior.file || related[0].line !== prior.line || !related[0].id.endsWith(":AlreadyProcessed")) return false;
+
+  const loaded = p => p.loaded && p.program_id === current.program_id;
+  return current.invoked_programs.length === 1 && current.invoked_programs[0] === current.program_id &&
+    base.programs?.some(loaded) && head.programs.some(loaded);
+}
+
 /** Compare a baseline receipt against a new receipt. Labels findings introduced/existing/fixed. */
-export function diffReceipts(base, head) {
+export function diffReceipts(base, head, assertedFailures) {
   const regressions = [];
 
   const baseFailures = new Map();
@@ -929,6 +978,7 @@ export function diffReceipts(base, head) {
   for (const [testName, bList] of baseFailures) {
     const hList = headFailures.get(testName);
     if (!hList) continue;
+    if (isDuplicateRepair(base, head, bList, hList, assertedFailures)) continue;
     const bErrors = [...new Set(bList.map((x) => `${x.reached_program ? "program" : "runtime"}:${x.error}`))].sort();
     const hErrors = [...new Set(hList.map((x) => `${x.reached_program ? "program" : "runtime"}:${x.error}`))].sort();
     if (bErrors.join(",") !== hErrors.join(",")) {
@@ -1009,6 +1059,13 @@ export function diffReceipts(base, head) {
   return regressions;
 }
 
+// Keep v1 IDs and source locations intact. Only assertion IDs encode a mutable line.
+function comparisonKey(f) {
+  if (f.kind !== "pre_program_rejection" && f.kind !== "broad_error_assertion") return f.id;
+  const prefix = `${f.kind}:${f.test}:${f.file}:`;
+  return f.id.replace(prefix + f.line + ":", prefix);
+}
+
 export function buildReceipt(obs, manifest, { litesvmVersion = null, baseReceipt = null } = {}) {
   const manifestFindings = [];
   for (const t of manifest?.skipped_targets ?? []) {
@@ -1055,13 +1112,22 @@ export function buildReceipt(obs, manifest, { litesvmVersion = null, baseReceipt
   let findings = headRaw;
   let fixed = [];
   if (baseReceipt) {
-    const baseIds = new Set((baseReceipt.findings ?? []).map((f) => f.id));
-    const headIds = new Set(headRaw.map((f) => f.id));
-    const diffRegressions = diffReceipts(baseReceipt, provisional);
-    const tagged = headRaw.map((f) => ({
-      ...f,
-      regression: baseIds.has(f.id) ? "existing" : "introduced",
-    }));
+    // Reserve exact matches before pairing moved assertions one to one.
+    const exact = new Set(headRaw.map((f) => f.id));
+    const prior = baseReceipt.findings ?? [];
+    const baseIds = new Set(prior.map((f) => f.id));
+    const unmatched = new Map();
+    for (const f of prior) {
+      if (exact.has(f.id)) continue;
+      const key = comparisonKey(f);
+      if (!unmatched.has(key)) unmatched.set(key, []);
+      unmatched.get(key).push(f);
+    }
+    const diffRegressions = diffReceipts(baseReceipt, provisional, obs?.assertedFailures);
+    const tagged = headRaw.map((f) => {
+      const match = baseIds.has(f.id) || unmatched.get(comparisonKey(f))?.pop();
+      return { ...f, regression: match ? "existing" : "introduced" };
+    });
     const seen = new Set(tagged.map((f) => f.id));
     for (const r of diffRegressions) {
       if (!seen.has(r.id)) {
@@ -1070,9 +1136,7 @@ export function buildReceipt(obs, manifest, { litesvmVersion = null, baseReceipt
       }
     }
     findings = tagged;
-    fixed = (baseReceipt.findings ?? [])
-      .filter((f) => !headIds.has(f.id))
-      .map((f) => ({ ...f, regression: "fixed" }));
+    fixed = [...unmatched.values()].flat().map((f) => ({ ...f, regression: "fixed" }));
   }
 
   const confirmed = findings.filter((f) => f.confidence === "confirmed");
@@ -1108,7 +1172,7 @@ export function buildReceipt(obs, manifest, { litesvmVersion = null, baseReceipt
 
 function primaryHeadline(finding, hasBaseline) {
   if (finding.kind === "pre_program_rejection") {
-    return hasBaseline ? "This PR introduced a test that never reached the program" : "A passing test never reached the program";
+    return hasBaseline ? "A new failure was accepted before the program ran" : "A passing test accepted a failure before the program ran";
   }
   if (finding.kind === "binary_not_loaded") return "The deploy binary was never loaded by the tests";
   if (finding.kind === "binary_not_invoked") return "The deploy binary was loaded but never invoked";
@@ -1122,6 +1186,58 @@ function primaryHeadline(finding, hasBaseline) {
   return "Tests passed · runtime observations recorded";
 }
 
+function summarizeReceipt(receipt) {
+  const findings = receipt.findings;
+  const confirmed = findings.filter((f) => f.confidence === "confirmed");
+  const observations = findings.filter((f) => f.confidence !== "confirmed");
+  const existing = findings.filter((f) => f.regression === "existing");
+  const active = (items) => receipt.has_baseline ? items.filter((f) => f.regression === "introduced") : items;
+  return { confirmed, observations, existing, fixed: receipt.fixed, blocking: active(confirmed), review: active(observations) };
+}
+
+export function formatReceiptTerminal(receipt, strict) {
+  const { summary, tests, transactions, binary_check: binary } = receipt;
+  const { existing, fixed, blocking, review } = summarizeReceipt(receipt);
+  const decision = summary.blocking_count ? (strict ? "FAIL" : "WARN") : "PASS";
+  const title = blocking.length ? primaryHeadline(blocking[0], receipt.has_baseline) : "";
+  const lines = [[transactions ? "LiteSVM" : "Manifest only", decision, title].filter(Boolean).join(" · ")];
+  const plain = (value) => stripVTControlCharacters(String(value)).replace(/[\x00-\x1f\x7f-\x9f]+/g, " ").slice(0, 300);
+  function section(label, items, action) {
+    if (!items.length) return;
+    lines.push("", label + " (" + items.length + ")");
+    for (const f of items.slice(0, 5)) {
+      const loc = f.file ? f.file + (f.line ? ":" + f.line : "") + " · " : "";
+      lines.push("  " + plain(loc + f.message));
+      if (action && f.suggested_fix) lines.push("  " + action + " · " + plain(f.suggested_fix));
+    }
+    if (items.length > 5) lines.push("  Use --receipt to see all findings.");
+  }
+  section("Confirmed issues", blocking, "Fix");
+  section("Observations", review, blocking.length ? null : "Check");
+  section("Resolved", fixed);
+  section("Existing on baseline", existing);
+  if (lines.length > 1) lines.push("");
+  if (receipt.has_baseline) lines.push(`Baseline · ${summary.introduced_count} new, ${fixed.length} fixed, ${existing.length} existing`);
+  if (binary) lines.push(`Binary · ${binary.expected_sha256.slice(0, 12)} ${binary.status.replaceAll("_", " ")}`);
+
+  const counts = [];
+  if (tests) counts.push(`${tests.passed} passed${tests.ignored ? ", " + tests.ignored + " ignored" : ""}`);
+  if (tests?.declared_test_targets) counts.push(`${tests.executed_test_targets}/${tests.declared_test_targets} test targets`);
+  if (transactions) counts.push(`${transactions.total} transactions observed, ${transactions.pre_program_rejections} rejected before execution`);
+  if (counts.length) lines.push(counts.join(" · "));
+  return lines.join("\n");
+}
+
+function emitReceiptSummary(receipt, root, opts) {
+  if (opts.receiptPath) writeFileSync(resolve(opts.receiptPath), JSON.stringify(receipt, null, 2) + "\n");
+  const github = process.env.GITHUB_ACTIONS === "true";
+  const summaryPath = process.env.GITHUB_STEP_SUMMARY;
+  const markdown = github || summaryPath ? formatReceiptMarkdown(receipt, root, opts.strict) : null;
+  console.log(github ? markdown : formatReceiptTerminal(receipt, opts.strict));
+  if (summaryPath) appendFileSync(summaryPath, markdown);
+  return opts.strict && receipt.summary.blocking_count > 0 ? 2 : 0;
+}
+
 /**
  * Render a minimal, scannable Markdown summary:
  * one clear headline, one plain-English explanation, one actionable fix, technical details collapsed.
@@ -1130,16 +1246,8 @@ export function formatReceiptMarkdown(receipt, root, strict) {
   const safe = (v) => String(v ?? "").replace(/[^a-zA-Z0-9_.:/()[\], =+\-|!&'"]/g, "_").slice(0, 260);
   const locOf = (f) => (f.file ? `\`${safe(f.file)}${f.line ? `:${f.line}` : ""}\`` : f.test ? `\`${safe(f.test)}\`` : "");
 
-  const confirmed = receipt.findings.filter((f) => f.confidence === "confirmed");
-  const observations = receipt.findings.filter((f) => f.confidence !== "confirmed");
-  const introducedConfirmed = confirmed.filter((f) => f.regression === "introduced");
-  const introducedObs = observations.filter((f) => f.regression === "introduced");
-  const existing = receipt.findings.filter((f) => f.regression === "existing");
-  const fixed = receipt.fixed ?? [];
-
-  const primary = receipt.has_baseline
-    ? introducedConfirmed[0] ?? introducedObs[0] ?? null
-    : confirmed[0] ?? observations[0] ?? null;
+  const { confirmed, observations, existing, fixed, blocking, review } = summarizeReceipt(receipt);
+  const primary = blocking[0] ?? review[0];
 
   const lines = [];
   if (primary) {
@@ -1167,8 +1275,7 @@ export function formatReceiptMarkdown(receipt, root, strict) {
 
   // Emit GitHub annotations only for confirmed issues with file locations.
   if (process.env.GITHUB_ACTIONS === "true") {
-    const toAnnotate = receipt.has_baseline ? introducedConfirmed : confirmed;
-    for (const f of toAnnotate.slice(0, 10)) {
+    for (const f of blocking.slice(0, 10)) {
       if (!f.file) continue;
       const ghPath = relative(process.env.GITHUB_WORKSPACE || root, join(root, f.file));
       const lineArg = f.line ? `,line=${f.line}` : "";
@@ -1237,36 +1344,63 @@ function parseCliArgs(argv) {
   const own = sepIdx >= 0 ? argv.slice(0, sepIdx) : argv;
   if (sepIdx >= 0) opts.cargoArgs = argv.slice(sepIdx + 1);
 
+  const paths = new Map([
+    ["--so", "soPath"], ["--idl", "idlPath"], ["--receipt", "receiptPath"],
+    ["--base", "basePath"], ["--cargo-output", "cargoOutputPath"],
+  ]);
   for (let i = 0; i < own.length; i++) {
     const a = own[i];
     if (a === "--strict") opts.strict = true;
     else if (a === "--manifest-only") opts.manifestOnly = true;
-    else if (a === "--so" && own[i + 1]) opts.soPath = own[++i];
-    else if (a === "--idl" && own[i + 1]) opts.idlPath = own[++i];
-    else if (a === "--receipt" && own[i + 1]) opts.receiptPath = own[++i];
-    else if (a === "--base" && own[i + 1]) opts.basePath = own[++i];
-    else if (a === "--cargo-output" && own[i + 1]) opts.cargoOutputPath = own[++i];
-    else {
-      throw Error(
-        "Usage: node litesvm.mjs [--strict] [--so <file.so>] [--idl <idl.json>] [--receipt <out.json>] [--base <base.json>] [--manifest-only] [--cargo-output <log>] [-- <cargo test args>]",
-      );
-    }
+    else if (paths.has(a)) {
+      const path = own[++i];
+      if (!path || path.startsWith("--")) throw Error(`${a} needs a file path. Run npx @0tx/cli litesvm --help.`);
+      opts[paths.get(a)] = path;
+    } else throw Error(`Unknown argument "${a}". Run npx @0tx/cli litesvm --help.`);
   }
   return opts;
 }
 
+function cargoMetadata({ manifestOnly, cargoArgs, strict }) {
+  const args = ["metadata", manifestOnly ? "--no-deps" : "--locked", "--format-version=1"];
+  if (cargoArgs.includes("--offline")) args.push("--offline");
+  const result = spawnSync("cargo", args, { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
+  if (result.error?.code === "ENOENT") throw Error("Cargo is required. Install Rust and put cargo on your PATH.");
+  if (result.error) throw result.error;
+  if (result.status !== 0) {
+    const reason = result.stderr.trim();
+    if (/could not find .?Cargo\.toml/.test(reason)) {
+      const hint = existsSync("anchor/Cargo.toml")
+        ? `Try cd anchor && npx @0tx/cli litesvm${strict ? " --strict" : ""}`
+        : "Run this command in your Rust workspace.";
+      throw Error(`No Cargo.toml here or in a parent directory. ${hint}`);
+    }
+    if (/lock file|lockfile|Cargo\.lock/i.test(reason) && reason.includes("--locked")) {
+      throw Error("Cargo.lock is missing or out of date. Generate or update it with Cargo, review the changes and retry.");
+    }
+    throw Error(reason || "Cargo could not read this workspace. Run cargo metadata for details.");
+  }
+  if (result.stderr) process.stderr.write(result.stderr);
+  return JSON.parse(result.stdout);
+}
+
+function readBaseline(path) {
+  try {
+    const receipt = JSON.parse(readFileSync(path, "utf8"));
+    if (receipt?.schema === "0tx.litesvm.receipt.v1" && Array.isArray(receipt.findings) &&
+        receipt.findings.every(f => typeof f?.id === "string")) return receipt;
+  } catch {
+    // Missing, unreadable and malformed receipts all require a usable baseline.
+  }
+  throw Error(`Cannot use ${path} as a LiteSVM baseline. Save a receipt on the base revision with --receipt and retry.`);
+}
+
 function run() {
   const opts = parseCliArgs(process.argv.slice(2));
-  const isOffline = opts.cargoArgs.includes("--offline");
-  const baseReceipt = opts.basePath ? JSON.parse(readFileSync(resolve(opts.basePath), "utf8")) : null;
+  const baseReceipt = opts.basePath ? readBaseline(opts.basePath) : null;
+  const metadata = cargoMetadata(opts);
 
   if (opts.manifestOnly) {
-    const metadata = JSON.parse(
-      execFileSync("cargo", ["metadata", "--no-deps", "--format-version=1"], {
-        maxBuffer: 64 * 1024 * 1024,
-        stdio: ["ignore", "pipe", "inherit"],
-      }),
-    );
     const root = realpathSync(metadata.workspace_root);
     let cargoOutput = "";
     if (opts.cargoOutputPath) {
@@ -1284,30 +1418,21 @@ function run() {
     }
     const manifest = auditCargoManifest(metadata, cargoOutput, opts.cargoArgs);
     const receipt = buildReceipt(null, manifest, { baseReceipt });
-    if (opts.receiptPath) writeFileSync(resolve(opts.receiptPath), JSON.stringify(receipt, null, 2) + "\n");
-    const summary = formatReceiptMarkdown(receipt, root, opts.strict);
-    console.log(summary);
-    if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, summary);
-    return opts.strict && receipt.summary.blocking_count > 0 ? 2 : 0;
+    return emitReceiptSummary(receipt, root, opts);
   }
 
-  const metaArgs = ["metadata", "--locked", "--format-version=1"];
-  if (isOffline) metaArgs.push("--offline");
-  const metadata = JSON.parse(
-    execFileSync("cargo", metaArgs, {
-      maxBuffer: 64 * 1024 * 1024,
-      stdio: ["ignore", "pipe", "inherit"],
-    }),
-  );
   const runtimes = metadata.packages.filter(
     (p) => p.name === "litesvm" && p.source === "registry+https://github.com/rust-lang/crates.io-index",
   );
   if (runtimes.length !== 1) {
-    throw Error(
-      `Expected one crates.io litesvm in this Cargo workspace (found ${runtimes.length}). Pass --manifest-only for non-LiteSVM workspaces.`,
-    );
+    throw Error(runtimes.length
+      ? `Found ${runtimes.length} versions of LiteSVM. Use a workspace locked to one crates.io version.`
+      : "No crates.io LiteSVM dependency found. Use --manifest-only to check Cargo test targets without tracing execution.");
   }
   const [runtime] = runtimes;
+  if (opts.soPath && !statSync(opts.soPath, { throwIfNoEntry: false })?.isFile()) {
+    throw Error(`Cannot find program file ${opts.soPath}. Build it first or omit --so to skip binary verification.`);
+  }
   const soSha256 = opts.soPath ? createHash("sha256").update(readFileSync(resolve(opts.soPath))).digest("hex") : null;
 
   const tmp = mkdtempSync(join(tmpdir(), "draft-litesvm-"));
@@ -1342,12 +1467,7 @@ function run() {
     });
 
     const receipt = buildReceipt(obs, manifest, { litesvmVersion: runtime.version, baseReceipt });
-    if (opts.receiptPath) writeFileSync(resolve(opts.receiptPath), JSON.stringify(receipt, null, 2) + "\n");
-    const summary = formatReceiptMarkdown(receipt, root, opts.strict);
-    console.log(summary);
-    if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, summary);
-
-    return opts.strict && receipt.summary.blocking_count > 0 ? 2 : 0;
+    return emitReceiptSummary(receipt, root, opts);
   } finally {
     rmSync(tmp, { recursive: true, force: true });
   }

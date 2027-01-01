@@ -1,10 +1,10 @@
 {
   "name": "@0tx/cli",
-  "version": "1.14.3",
-  "description": "Check Solana release scripts, rehearse upgrades locally and share live devnet previews on pull requests.",
+  "version": "1.14.4",
+  "description": "Check LiteSVM tests and Solana release scripts, rehearse upgrades locally and share devnet previews on pull requests.",
   "type": "module",
   "license": "MIT",
-  "files": ["*.mjs", "!*.test.mjs", "draft-preview.yml"],
+  "files": ["*.mjs", "!*.test.mjs", "!check-pr.mjs", "!index.mjs", "!surfpool.mjs", "draft-preview.yml"],
   "bin": {
     "0tx": "./cli.mjs",
     "draft-preview": "./cli.mjs",

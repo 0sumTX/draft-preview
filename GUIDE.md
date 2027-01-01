@@ -93,7 +93,7 @@ Check both the exit code and the installed bytes. A command can fail after insta
 
 **To block new regressions**, pass `--fail-on-regression` and a `--base` for each workflow. A new local regression exits 1 even if the rule is inactive or activation is unchecked. Without the flag, a failure limited to an unobserved rule can remain advisory. Failures under both rules or the observed active rule still fail. Incomplete command evidence exits 2 unless a failure takes precedence.
 
-For GitHub Actions, use `0sumTX/draft-preview@v1.14.3` and put the same flags in the `runtime` command in `verify-cmd`.
+For GitHub Actions, use `0sumTX/draft-preview@v1.14.4` and put the same flags in the `runtime` command in `verify-cmd`.
 
 ## Install the workflow
 
@@ -212,7 +212,7 @@ npx @0tx/cli events programs/market/src/events.rs client/idl/market.json
 For GitHub Actions, add this step after checkout. Adjust both paths relative to `working-directory`. Use the direct Action from v1.11.0 onward. The reusable preview workflow does not accept these inputs.
 
 ```yaml
-- uses: 0sumTX/draft-preview@v1.14.3
+- uses: 0sumTX/draft-preview@v1.14.4
   with:
     mode: verify
     comment: "false"
@@ -292,7 +292,7 @@ If you require positive evidence in CI, check that the Action output `verify-sta
 **PR review.** Use a trusted same-repo job after checkout with Agave already on `PATH`. The existing [report contract](#structured-report-contract-0txdraftreportv1) puts the result in the Draft review. Use a fresh report filename inside the workspace. Use `comment: false` for a job summary only. The standalone CLI also writes a GitHub step summary when no report path is set.
 
 ```yaml
-- uses: 0sumTX/draft-preview@v1.14.3
+- uses: 0sumTX/draft-preview@v1.14.4
   with:
     mode: verify
     so-path: larger.so
@@ -487,7 +487,38 @@ Examples are validated against the uploaded IDL's top-level `instructions`. If `
 
 ## LiteSVM execution & binary receipts
 
-For Rust Cargo workspaces using crates.io LiteSVM (`0.11`–`0.18+`), set `litesvm-check: warn` or `strict` (default `off`). Draft instruments a temporary, observation-only copy of LiteSVM during `cargo test --locked`, uploads the `0tx.litesvm.receipt.v1` receipt to your preview page (`#receipt-card`), and reports:
+### Run locally
+
+Start in the directory where `cargo test --locked` works. If the project's `Cargo.toml` is in `anchor/`, run `cd anchor` first. Use Node.js 20 or later and a Cargo workspace with one locked crates.io version of LiteSVM (`0.11`–`0.18+`). Build the program first if your tests expect a compiled binary.
+
+```sh
+npx @0tx/cli litesvm --strict
+```
+
+Draft runs your existing Cargo tests with a temporary copy of LiteSVM that records execution. The local check leaves the source and lockfile intact and uploads nothing. Your project's own build scripts and tests still run.
+
+If a passing test accepted `AlreadyProcessed` before the program ran, check whether you meant to send a new transaction. In LiteSVM, call `svm.expire_blockhash()` before getting the next blockhash and signing again. Assert the specific program error you expect. For a deliberate duplicate, assert `TransactionError::AlreadyProcessed` directly.
+
+| Exit | Meaning |
+| --- | --- |
+| `0` | Tests passed and nothing blocked the run. Check any observations. Without `--strict`, confirmed findings are advisory too. |
+| `1` | Setup, compilation, tests or the check itself failed. |
+| `2` | Strict mode found a blocking issue. With `--base`, existing findings alone do not block. |
+
+To verify the exact build and save local evidence, replace the path with your program's binary. Compare a later run with the receipt from the base revision.
+
+```sh
+npx @0tx/cli litesvm --strict --so target/deploy/my_program.so --receipt base.json
+npx @0tx/cli litesvm --strict --so target/deploy/my_program.so --base base.json
+```
+
+Moving an assertion within a test keeps the same finding when the file, test and error match. Draft can recognize a repaired duplicate when the retry invokes the same loaded program and directly asserts its specific custom error. If the check goes through a helper or several calls fail, review the changed error manually.
+
+Pass Cargo arguments after `--`, for example `npx @0tx/cli litesvm --strict -- --offline` with cached dependencies. Without LiteSVM, `--manifest-only` can check Cargo test targets, but cannot trace transactions. A passing run covers the checks and calls observed in that run.
+
+### Run in GitHub Actions
+
+Set `litesvm-check: warn` or `strict` (default `off`). With a preview, the Action can upload the `0tx.litesvm.receipt.v1` receipt to the preview page (`#receipt-card`). The report includes these checks.
 
 - **Loaded vs. invoked deploy binary:** hashes every loaded `.so` in `add_program` and checks whether the exact `so-path` binary was loaded and invoked (`loaded_and_invoked`, `loaded_not_invoked`, or `not_loaded`).
 - **Confirmed issues vs. observations:** flags pre-program rejections behind bare `.is_err()` (such as `AlreadyProcessed`), uninvoked/unloaded deploy binaries, and CPI signer leaks in downgrade tests as **confirmed** issues; decodes custom program errors behind `.is_err()` and lists skipped feature-gated Cargo `[[test]]` targets as **observations**.
@@ -498,12 +529,6 @@ For Rust Cargo workspaces using crates.io LiteSVM (`0.11`–`0.18+`), set `lites
 | `off` (default) | Skip LiteSVM instrumentation. |
 | `warn` | Report confirmed issues and observations, upload receipt, and continue deployment. |
 | `strict` | Stop before upload on confirmed issues (or introduced regressions with `litesvm-base`), update the PR comment with the finding, and fail the check. |
-
-Run locally without a lease:
-
-```sh
-npx @0tx/cli litesvm --strict --so target/deploy/my_program.so --receipt receipt.json
-```
 
 ## Review RPC tests on a fork PR (`mode: check`)
 

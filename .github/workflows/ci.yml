@@ -23,7 +23,7 @@ jobs:
         run: |
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           node scripts/release/release.mjs . "$RUNNER_TEMP/draft-release"
-      - run: node --check lib.mjs && node --check index.mjs && node --check litesvm.mjs && node --check cli.mjs && node --check report.mjs && node --test *.test.mjs
+      - run: node --check lib.mjs && node --check index.mjs && node --check litesvm.mjs && node --check cli.mjs && node --check report.mjs && node --test
       - name: Review local hints and the recorded demo before installing Agave
         run: |
           node cli.mjs preflight

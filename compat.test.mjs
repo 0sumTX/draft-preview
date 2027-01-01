@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -662,10 +662,15 @@ test("the CLI reports the installed package version outside Git",t=>{
   }
 });
 
-test("the npm tarball keeps all CLI modules and the init workflow without tests or examples",()=>{
+test("npm ships the CLI and init workflow without Action-only modules, tests or examples",()=>{
   const cwd=fileURLToPath(new URL(".",import.meta.url));
   const [pack]=JSON.parse(execFileSync("npm",["pack","--dry-run","--ignore-scripts","--offline","--json"],{cwd,encoding:"utf8"}));
-  const modules=readdirSync(cwd).filter(f=>f.endsWith(".mjs")&&!f.endsWith(".test.mjs"));
+  // Include literal imports, dynamic imports and new URL() entry points.
+  const modules=new Set(["cli.mjs"]);
+  for (const file of modules) {
+    const source=readFileSync(join(cwd,file),"utf8");
+    for (const [,name] of source.matchAll(/["']\.\/([\w.-]+\.mjs)["']/g)) modules.add(name);
+  }
   assert.deepEqual(pack.files.map(f=>f.path).sort(),
     [...modules,"draft-preview.yml","package.json","README.md","LICENSE"].sort());
 });

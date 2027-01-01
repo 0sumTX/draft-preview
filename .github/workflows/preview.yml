@@ -79,7 +79,7 @@ jobs:
         with:
           fetch-depth: 2
           persist-credentials: false
-      - uses: 0sumTX/draft-preview@v1.14.3
+      - uses: 0sumTX/draft-preview@v1.14.4
         id: draft
         with:
           working-directory: ${{ inputs.working-directory }}

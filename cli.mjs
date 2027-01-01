@@ -26,6 +26,15 @@ import {
   verifyProgram,
 } from "./lib.mjs";
 
+const LITESVM_FLAGS = `    --strict                Exit 2 on confirmed test-integrity issues or PR regressions
+    --so <program.so>       Verify whether this deploy binary was loaded and invoked in tests
+    --idl <idl.json>        Decode custom program error codes using an Anchor/Codama IDL
+    --receipt <out.json>    Write machine-readable receipt JSON (0tx.litesvm.receipt.v1)
+    --base <base.json>      Compare against a baseline receipt to prioritize PR regressions
+    --manifest-only         Audit Cargo [[test]] targets without instrumenting LiteSVM
+    --cargo-output <log>    With --manifest-only, read a saved Cargo test log
+    -- <cargo test args>    Pass trailing arguments to cargo test`;
+
 const USAGE = `Draft by 0tx · Solana releases and devnet previews
 https://0tx.io/draft
 
@@ -41,6 +50,13 @@ Check a release
     --cluster <cluster>     Read finalized status on devnet or mainnet-beta (default offline)
   events <program> <reader> Compare Anchor events (.rs or IDL) with a reader IDL
 
+Test a build
+  litesvm                   Catch passing tests that accept a failure before a program runs
+${LITESVM_FLAGS}
+  check                     Review committed Solana RPC tests and print Markdown for a PR
+    --base <ref>            Compare changed tests with the branch point (e.g. upstream/main)
+    --repo <owner/repo>     Link to the exact lines in the fork at HEAD
+
 Share a devnet preview
   init                      Add .github/workflows/draft-preview.yml to this repository
   deploy <program.so>       Deploy or upgrade a program on devnet and verify its bytes
@@ -53,18 +69,6 @@ Share a devnet preview
   verify                    Compare the deployed bytes with the active lease
   idl <path.json>           Upload Anchor/Codama IDL JSON to the active lease (hosted publicly with CORS)
   receipt <path.json>       Upload LiteSVM execution receipt JSON to the active lease preview page
-
-Test a build
-  litesvm                   Run locked Cargo tests and record which build ran
-    --strict                Exit 2 on confirmed test-integrity issues or PR regressions
-    --so <program.so>       Verify whether this deploy binary was loaded and invoked in tests
-    --idl <idl.json>        Decode custom program error codes using an Anchor/Codama IDL
-    --receipt <out.json>    Write machine-readable receipt JSON (0tx.litesvm.receipt.v1)
-    --base <base.json>      Compare against a baseline receipt to prioritize PR regressions
-    --manifest-only         Audit Cargo [[test]] targets without instrumenting LiteSVM
-  check                     Review committed Solana RPC tests and print Markdown for a PR
-    --base <ref>            Compare changed tests with the branch point (e.g. upstream/main)
-    --repo <owner/repo>     Link to the exact lines in the fork at HEAD
 
 Manage a preview
   fund-tester <pubkey>      Request one devnet drip per deployed lease (shares drip limits)
@@ -80,10 +84,38 @@ Preview lifetime
   GitHub previews start at 7 days with two 7-day renewals.
 
 Options
+  -h, --help                Show usage (use litesvm --help or preflight --help for command help)
   -v, --version             Print the installed 0tx version
   --lease <path>            Lease credentials. Keep .draft-lease.json out of Git.
   --api-url <url>           Override API base URL (default: https://0tx.io)
 `;
+
+const LITESVM_USAGE = `Draft by 0tx · Check passing LiteSVM tests locally
+
+  npx @0tx/cli litesvm --strict
+
+Run where cargo test --locked works (Cargo.toml, often in anchor/).
+Use one locked crates.io version of LiteSVM. Build first if tests load a .so.
+Draft runs your tests locally. It does not deploy or upload results.
+
+  npx @0tx/cli litesvm --strict --so target/deploy/my_program.so
+${LITESVM_FLAGS}
+
+Exit codes
+  0  Check completed with no blocking findings. Without --strict, findings are advisory.
+  1  Setup, Cargo or check failed.
+  2  Strict mode blocked a confirmed finding. With --base, only new issues block.
+`;
+
+function hasHelpFlag(args, valueOptions = []) {
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    if (a === "--") return false;
+    if (a === "-h" || a === "--help") return true;
+    if (valueOptions.includes(a) && args[i + 1] !== "--") i++;
+  }
+  return false;
+}
 
 function parseArgs(argv) {
   const pos = [];
@@ -128,6 +160,10 @@ async function main() {
     console.log(JSON.parse(readFileSync(new URL("./package.json", import.meta.url), "utf8")).version);
     return;
   }
+  if (rawArgs[0] === "help" && rawArgs[1] === "litesvm") {
+    console.log(LITESVM_USAGE);
+    return;
+  }
   if (rawArgs[0] === "preflight" || rawArgs[0] === "compat") {
     try {
       const { compat } = await import("./compat.mjs");
@@ -139,9 +175,14 @@ async function main() {
     return;
   }
   if (rawArgs[0] === "runtime") {
+    const runtimeArgs = rawArgs.slice(1);
+    if (hasHelpFlag(runtimeArgs, ["--workflow", "--test", "--base", "--cluster", "--balance-sol"])) {
+      console.log(USAGE);
+      return;
+    }
     try {
       const { runtime } = await import("./runtime.mjs");
-      process.exitCode = await runtime(rawArgs.slice(1));
+      process.exitCode = await runtime(runtimeArgs);
     } catch (err) {
       console.error("Draft · Runtime check incomplete · " + err.message);
       process.exitCode = 2;
@@ -149,13 +190,22 @@ async function main() {
     return;
   }
   if (rawArgs[0] === "litesvm") {
+    const litesvmArgs = rawArgs.slice(1);
+    if (hasHelpFlag(litesvmArgs, ["--so", "--idl", "--receipt", "--base", "--cargo-output"])) {
+      console.log(LITESVM_USAGE);
+      return;
+    }
     const script = fileURLToPath(new URL("./litesvm.mjs", import.meta.url));
-    const child = spawnSync(process.execPath, [script, ...rawArgs.slice(1)], { stdio: "inherit" });
+    const child = spawnSync(process.execPath, [script, ...litesvmArgs], { stdio: "inherit" });
     process.exitCode = child.status ?? 1;
     return;
   }
 
   if (rawArgs[0] === "events") {
+    if (hasHelpFlag(rawArgs.slice(1))) {
+      console.log(USAGE);
+      return;
+    }
     if (rawArgs.length !== 3) {
       console.error("Usage: events <events.rs|program.json> <reader.json>");
       process.exitCode = 2;

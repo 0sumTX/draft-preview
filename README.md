@@ -2,6 +2,18 @@
 
 Check a Solana release before you ship. Rehearse an upgrade locally or give reviewers a live devnet preview on a pull request.
 
+## Did your passing test reach the program?
+
+If you already run Rust tests with LiteSVM, try this in the directory where you run `cargo test` (often `anchor/`). Use Node.js 20 or later. Build your program first if your tests load a compiled `.so`.
+
+```sh
+npx @0tx/cli litesvm --strict
+```
+
+For example, a test that expects a second deposit to fail can pass because LiteSVM rejected a duplicate transaction before the vault ran again. Draft points to the test line and suggests a fix. The check runs locally without a wallet or deployment.
+
+Add `--so target/deploy/my_program.so` to check whether the tests loaded and invoked that exact build. [See prerequisites, exit codes and CI options](https://github.com/0sumTX/draft-preview/blob/v1.14.4/GUIDE.md#litesvm-execution--binary-receipts).
+
 ## Check your release scripts
 
 Run this from the root of a Solana Git repo with Node.js 20 or later.
