@@ -21,6 +21,35 @@ function checkout(t) {
   return { cwd, file, write, run };
 }
 
+test("RPC parameter arrays keep the scope where their options were defined", t => {
+  const { write, run } = checkout(t);
+  write("reader.ts", [
+    "const opts = { maxSupportedTransactionVersion: 0 };",
+    "const params = [sig, opts] as const;",
+    "const version = 0;",
+    "const base = { params: [sig, { maxSupportedTransactionVersion: version }] };",
+    "const blocks = [slot, { transactionDetails: 'full', maxSupportedTransactionVersion: 0 }];",
+    "export function read() {",
+    "  const opts = { maxSupportedTransactionVersion: 1 };",
+    "  const version = 1;",
+    "  const alias = blocks;",
+    "  rpc('getBlock', alias);",
+    "  const second = { method: 'getTransaction', ...base };",
+    "  return { method: 'getTransaction', params };",
+    "}",
+    "const headers = [slot, { transactionDetails: 'none', maxSupportedTransactionVersion: 0 }];",
+    "rpc('getBlock', headers);",
+    "const unknown = [...args, { maxSupportedTransactionVersion: 0 }];",
+    "rpc('getBlock', unknown);",
+    "const config = [sig, { maxSupportedTransactionVersion: 0 }];",
+    "export function body(config) { return { method: 'getTransaction', params: config }; }",
+  ].join("\n"));
+  const full = run("preflight");
+  assert.deepEqual([...full.matchAll(/reader\.ts:(\d+) · RPC limit v0/g)].map(m => m[1]).sort(), ["1", "4", "5"]);
+  assert.doesNotMatch(full, /RPC limit v1/);
+  assert.match(run(), /\(\+2 more\).*public blocks or external transactions/);
+});
+
 test("counterexample 1: base58 signature literal stays visible in bare advisory and preflight", t => {
   const { write, run } = checkout(t);
   write("reader.ts", [

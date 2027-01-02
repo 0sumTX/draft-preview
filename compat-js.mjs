@@ -73,13 +73,16 @@ function string(n,scope,depth = 0) {
   }
 }
 
-function resolveObject(n,scope,depth = 0) {
+function resolveObject(n,scope,depth = 0,allowParams = false) {
   n = unwrap(n);
   if (!n || depth > 8) return;
   if (n.type === "ObjectExpression") return { obj: n, scope };
+  // RPC params can be a const array. A leading spread makes the options index unknown.
+  if (allowParams && n.type === "ArrayExpression" && n.elements[0]?.type !== "SpreadElement")
+    return resolveObject(n.elements[1],scope,depth+1);
   if (n.type === "Identifier") {
     const b = scope[n.name];
-    if (b?.init && b.init.end <= n.start) return resolveObject(b.init,b.scope,depth+1);
+    if (b?.init && b.init.end <= n.start) return resolveObject(b.init,b.scope,depth+1,allowParams);
   }
 }
 
@@ -133,14 +136,16 @@ function readInfo(n,scope) {
     const m = option(n,"method",scope);
     const method = m && string(m.prop.value,m.scope);
     if (!jsonRpcReadMethods.has(method)) return;
-    return { method, options: option(n,"params",scope)?.prop.value };
+    const params = option(n,"params",scope);
+    if (params) return { method, options: params.prop.value, scope: params.scope, allowParams: true };
+    return;
   }
   const fn = unwrap(n.callee);
   const name = isMember(fn) ? member(fn) : fn.name;
   if (readMethods.has(name)) return { method: name, options: n.arguments[1] };
   if (rpcDispatch.has(name)) {
     const first = string(n.arguments[0],scope);
-    if (jsonRpcReadMethods.has(first)) return { method: first, options: n.arguments[1] };
+    if (jsonRpcReadMethods.has(first)) return { method: first, options: n.arguments[1], allowParams: true };
   }
 }
 
@@ -251,9 +256,7 @@ export function inspectJS(file,source,add,startLine=0) {
   const seen = new Map();
   function reader(info,scope) {
     if (!info) return;
-    let arg = unwrap(info.options);
-    if (arg?.type === "ArrayExpression") arg = unwrap(arg.elements[1]);
-    const resolved = resolveObject(arg,scope);
+    const resolved = resolveObject(info.options,info.scope ?? scope,0,info.allowParams);
     if (!resolved) return;
     const found = option(resolved.obj,"maxSupportedTransactionVersion",resolved.scope);
     if (!found) return;
