@@ -149,7 +149,19 @@ export function compat(args, { brief = false } = {}) {
   }
   // LiteSVM checks inspect the test itself. Other sample code is only context.
   const reference = {rent:[],v0Readers:[],v1Readers:[],v0Builders:[],deploy:[],commands:[]};
-  const add = (group,text,sample=false,definition=false) => {
+  const v0Info = {count:0,first:"",block:false,tx:false};
+  const add = (group,text,sample=false,definition=false,kind="") => {
+    if (group === "v0Kind") {
+      if (text === "block") v0Info.block = true;
+      else if (text === "tx") v0Info.tx = true;
+      return;
+    }
+    if (group === "v0Readers" && !sample && !definition) {
+      v0Info.count++;
+      if (!v0Info.first) v0Info.first = text.split(" · ")[0];
+      if (kind === "block") v0Info.block = true;
+      else if (kind === "tx") v0Info.tx = true;
+    }
     const list = (sample || definition) && reference[group] ? reference[group] : results[group];
     if (list.length < 9) list.push(text);
   };
@@ -195,7 +207,8 @@ export function compat(args, { brief = false } = {}) {
     const also = locations.length > 1 ? "\n  Also " + locations.slice(1,3).join(", ") + (locations.length > 3 ? " …" : "") : "";
     (testedFailure ? failedPins : otherPins).push(locations[0] + " · CLI " + version + " pin" + where + "\n  " + hint + also);
   }
-  const risks = ["deploy","v0Readers","rent","buildRisks","retries","assertions"].some(key => results[key].length);
+  const risks = ["deploy","rent","buildRisks","retries","assertions"].some(key => results[key].length);
+  const rpcAdvisory = v0Info.count > 0;
   const context = results.v0Builders.length || results.v1Readers.length ||
     Object.values(reference).some(items=>items.length);
   const verdict = risks ? "REVIEW" : skipped || !count ? "INCOMPLETE" : "SCANNED";
@@ -222,7 +235,7 @@ export function compat(args, { brief = false } = {}) {
   const versionCheck = "Run solana --version in your release job.";
   const growth = brief ? results.deploy : results.deploy.concat(failedPins,results.commands,otherPins);
   // Offline status as of the release review. Runtime rehearsals use their own observations.
-  if (growth.length || results.v0Readers.length || results.rent.length || (!brief && context))
+  if (growth.length || results.rent.length || (!brief && (results.v0Readers.length || context)))
     output.push("Mainnet + devnet snapshot · Jan 1, 2027 PT");
   section("LiteSVM · Possible duplicate transaction",results.retries,
     "Two sends have matching signing expressions. is_err() could accept AlreadyProcessed before the program runs.\n" +
@@ -235,9 +248,11 @@ export function compat(args, { brief = false } = {}) {
     brief ? versionCheck + " Check automatic resizing." :
       "\n" + versionCheck + " A version pin alone does not establish which CLI deploys.\nRehearse a larger build with and without ExtendProgram.\n" + guide,
     reference.deploy.concat(reference.commands));
-  section("v1 transactions · SIMD-0385 · ● Live",results.v0Readers,
-    "If this reader needs v1, a v0 limit can cause RPC error -32015.\n" +
-    "Test maxSupportedTransactionVersion: 1 with v0 and v1 responses. Verify your SDK decodes both.",reference.v0Readers);
+  if (!brief) {
+    section("v1 transactions · SIMD-0385 · ● Live",results.v0Readers,
+      "If this reader needs v1, a v0 limit can cause RPC error -32015.\n" +
+      "Test maxSupportedTransactionVersion: 1 with v0 and v1 responses. Verify your SDK decodes both.",reference.v0Readers);
+  }
   section("Fixed rent estimates · SIMD-0437 · ◐ 3/5 steps live",results.rent,
     "Rent changes in stages. A fixed rate can overstate or understate the deposit.\n" +
     "Compare with getMinimumBalanceForRentExemption(dataLength) on your target cluster.");
@@ -251,16 +266,26 @@ export function compat(args, { brief = false } = {}) {
       "Expect v2 transactions? Replay a v2 response before raising the limit.",reference.v1Readers);
   }
   section("Program headers · target/deploy",brief ? results.buildRisks : results.buildRisks.concat(results.builds));
+  if (brief && rpcAdvisory) {
+    const more = v0Info.count > 1 ? " (+" + (v0Info.count - 1) + " more)" : "";
+    const checkHint = v0Info.block && v0Info.tx
+      ? "Reads public blocks or external transactions? Test v1 responses."
+      : v0Info.block
+        ? "Reads public blocks? Test a v1 block."
+        : "Reads external transactions? Test a v1 transaction.";
+    output.push("", "RPC · v0 limit at " + v0Info.first + more + " · " + checkHint + " See preflight for details.");
+  }
   if (skipped) {
     output.push("", "Skipped files", ...gaps);
     if (skipped > gaps.length) output.push("  " + (skipped-gaps.length) + " more. Run from a narrower subdirectory.");
   }
   if (!count) output.push("", "No supported files checked. Run from your Solana project root.",
     "Draft looks for scripts, configuration, JS/TS, Rust and target/deploy/*.so.");
-  else if (!risks && skipped) output.push("", brief || context || failedPins.length ? "Coverage is incomplete. Runtime compatibility remains untested."
+  else if (!risks && skipped) output.push("", brief || context || rpcAdvisory || failedPins.length ? "Coverage is incomplete. Runtime compatibility remains untested."
     : "No matching risk patterns in the files checked. Coverage is incomplete.");
-  else if (!risks && (brief || (!context && !pins.size))) {
-    output.push("", brief ? "No action suggested from the files checked. Runtime compatibility remains untested."
+  else if (!risks && (brief || (!context && !rpcAdvisory && !pins.size))) {
+    output.push("", brief
+      ? (rpcAdvisory ? "Runtime compatibility remains untested." : "No action suggested from the files checked. Runtime compatibility remains untested.")
       : "No matching risk patterns found. Runtime compatibility remains untested.");
     if (!brief && !growth.length) output.push("Next · " + versionCheck + " Rehearse a larger upgrade.");
   }

@@ -122,7 +122,11 @@ test("non-Rust repos still get release checks and a repo without supported files
   const { write, run } = checkout(t);
   assert.match(run(), /No supported files checked/);
   write("app.ts", "connection.getTransaction(sig, { maxSupportedTransactionVersion: 0 });");
-  assert.match(run(), /app.ts:1 .*RPC limit v0/);
+  const bare = run();
+  assert.match(bare, /SCANNED/);
+  assert.match(bare, /RPC · v0 limit at app\.ts:1 · Reads external transactions\? Test a v1 transaction\. See preflight for details\./);
+  assert.doesNotMatch(bare, /No action suggested/);
+  assert.match(run("preflight"), /app\.ts:1 .*RPC limit v0/);
 });
 
 test("protocol constants stay in preflight, a rent calculation using one still needs review", t => {
@@ -161,7 +165,7 @@ test("type tests, examples, fixtures and a build pin alone are not application w
   assert.match(run(), /REVIEW[\s\S]*release\.sh:1 · solana program extend/);
 });
 
-test("the default report shows distinct readers and tells the maintainer to check their decoder", t => {
+test("the default report gives a concise RPC advisory while preflight lists distinct readers and decoder guidance", t => {
   const { file, write, run } = checkout(t);
   const call = "rpc.getBlock(slot, {maxSupportedTransactionVersion: 0});\n";
   write("a.test.ts", call.repeat(12));
@@ -169,12 +173,16 @@ test("the default report shows distinct readers and tells the maintainer to chec
   write("reader.ts",call);
   write("transactions.ts",call);
   const before = run();
-  assert.match(before, /REVIEW[\s\S]*feature1\.ts:1[\s\S]*reader\.ts:1[\s\S]*transactions\.ts:1/);
-  assert.match(before, /SDK.*decod/i);
-  assert.doesNotMatch(before, /a\.test\.ts/);
+  assert.match(before, /SCANNED/);
+  assert.match(before, /RPC · v0 limit at feature1\.ts:1 \(\+6 more\) · Reads public blocks\? Test a v1 block\. See preflight for details\./);
+  assert.doesNotMatch(before, /REVIEW|a\.test\.ts|No action suggested/);
+  const pre = run("preflight");
+  assert.match(pre, /feature1\.ts:1[\s\S]*reader\.ts:1[\s\S]*transactions\.ts:1/);
+  assert.match(pre, /SDK.*decod/i);
+  assert.match(pre, /a\.test\.ts/);
   rmSync(file("reader.ts"));
-  assert.doesNotMatch(run(), /reader\.ts:1/);
-  assert.match(run("preflight"),/a\.test\.ts/);
+  assert.match(run(), /RPC · v0 limit at feature1\.ts:1 \(\+5 more\)/);
+  assert.doesNotMatch(run("preflight"), /reader\.ts:1/);
 });
 
 test("proposed and in-development formats alone do not trigger REVIEW", t => {
